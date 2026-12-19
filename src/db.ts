@@ -23,6 +23,20 @@ export interface SupplyHouse {
   specialties: string; // comma separated part categories they are a first choice for
   notes: string;
   sort_order: number;
+  website_url: string;
+  confirm_by_call: number; // 1 = stock must be confirmed by phone before sending a tech
+  login_username_enc: string; // encrypted, see secrets.ts
+  login_password_enc: string; // encrypted, never shown or sent to Claude
+  login_updated_at: string | null;
+}
+
+export interface VerificationCode {
+  id: number;
+  source: "sms" | "email";
+  sender: string;
+  subject: string;
+  code: string;
+  received_at: string;
 }
 
 export interface Coverage {
@@ -230,6 +244,17 @@ CREATE TABLE IF NOT EXISTS login_codes (
   attempts INTEGER NOT NULL DEFAULT 0
 );
 
+-- One-time sign-in codes sent by supply house websites (by text to the bot's number, or by email).
+CREATE TABLE IF NOT EXISTS verification_codes (
+  id INTEGER PRIMARY KEY,
+  source TEXT NOT NULL,
+  sender TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  code TEXT NOT NULL,
+  received_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (source, sender, code, received_at)
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   person_id INTEGER NOT NULL,
@@ -238,7 +263,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 `;
 
 // Supply houses as given by the owner. Brand mappings are a starting point; admins can edit them.
-const DEFAULT_SUPPLY_HOUSES: Array<Omit<SupplyHouse, "id">> = [
+type SupplyHouseSeed = Pick<SupplyHouse, "name" | "phone" | "carries_brands" | "warranty_brands" | "specialties" | "notes" | "sort_order">;
+const DEFAULT_SUPPLY_HOUSES: SupplyHouseSeed[] = [
   { name: "Trane Supply", phone: "", carries_brands: "Trane, American Standard", warranty_brands: "Trane, American Standard", specialties: "", notes: "", sort_order: 10 },
   { name: "Carrier", phone: "", carries_brands: "Carrier, Bryant, Payne", warranty_brands: "Carrier, Bryant, Payne", specialties: "", notes: "", sort_order: 20 },
   { name: "Lennox", phone: "", carries_brands: "Lennox", warranty_brands: "Lennox", specialties: "", notes: "", sort_order: 30 },
@@ -256,6 +282,7 @@ export function openDb(file: string): DB {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.exec(SCHEMA);
+  migrate(db);
   const count = db.prepare("SELECT COUNT(*) AS n FROM supply_houses").get() as { n: number };
   if (count.n === 0) {
     const insert = db.prepare(
@@ -265,6 +292,19 @@ export function openDb(file: string): DB {
     for (const house of DEFAULT_SUPPLY_HOUSES) insert.run(house);
   }
   return db;
+}
+
+/** Columns added after the first release. */
+function migrate(db: DB): void {
+  const addColumn = (table: string, column: string, definition: string) => {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!columns.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  };
+  addColumn("supply_houses", "website_url", "TEXT NOT NULL DEFAULT ''");
+  addColumn("supply_houses", "confirm_by_call", "INTEGER NOT NULL DEFAULT 0");
+  addColumn("supply_houses", "login_username_enc", "TEXT NOT NULL DEFAULT ''");
+  addColumn("supply_houses", "login_password_enc", "TEXT NOT NULL DEFAULT ''");
+  addColumn("supply_houses", "login_updated_at", "TEXT");
 }
 
 export function getSetting(db: DB, key: string): string | undefined {
@@ -298,6 +338,10 @@ export function activeApprovers(db: DB): Person[] {
 
 export function listSupplyHouses(db: DB): SupplyHouse[] {
   return db.prepare("SELECT * FROM supply_houses ORDER BY sort_order, name").all() as SupplyHouse[];
+}
+
+export function getSupplyHouse(db: DB, id: number): SupplyHouse | undefined {
+  return db.prepare("SELECT * FROM supply_houses WHERE id = ?").get(id) as SupplyHouse | undefined;
 }
 
 export function getRequest(db: DB, id: number): PartsRequest | undefined {

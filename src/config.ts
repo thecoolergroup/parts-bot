@@ -32,6 +32,16 @@ export const config = {
 
   deepgramApiKey: env("DEEPGRAM_API_KEY"),
 
+  // 32-byte key (64 hex characters) that encrypts stored website logins and mailbox passwords.
+  credentialsKey: env("CREDENTIALS_KEY"),
+
+  // Outlook / Microsoft 365 mailbox for sign-in codes (Microsoft Entra app registration).
+  microsoft: {
+    clientId: env("MS_CLIENT_ID"),
+    clientSecret: env("MS_CLIENT_SECRET"),
+    tenant: env("MS_TENANT", "common"),
+  },
+
   quickbooks: {
     clientId: env("QBO_CLIENT_ID"),
     clientSecret: env("QBO_CLIENT_SECRET"),

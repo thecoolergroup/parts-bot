@@ -6,6 +6,7 @@ import { type Conversation, type DB, type Person, findPersonByPhone } from "./db
 import { cancelRequest, createRequest, decide } from "./requests.js";
 import { type Messenger, type SavedMedia, mediaPath } from "./sms.js";
 import { transcribe, transcriptionEnabled } from "./transcribe.js";
+import { extractCode, recordCode } from "./verification.js";
 
 type MessageParam = Anthropic.Beta.BetaMessageParam;
 type ContentBlock = Anthropic.Beta.BetaContentBlockParam;
@@ -56,7 +57,10 @@ export async function handleInbound(deps: InboundDeps, msg: InboundMessage): Pro
 
   const person = findPersonByPhone(db, msg.from);
   if (!person) {
-    await messenger.send(msg.from, "This number isn't set up for the parts bot. Ask the office to add you.");
+    // Only numbers an admin has added get any reply. Anything else is logged and ignored,
+    // except sign-in codes that supply house websites text to the bot's number.
+    const code = extractCode(msg.body);
+    if (code) recordCode(db, "sms", msg.from, "", code);
     return;
   }
 

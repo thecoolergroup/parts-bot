@@ -7,7 +7,9 @@ A text-message assistant for AC technicians. A technician texts the bot's number
 3. **Recommends where to get it.** Warranty parts go to the brand's distributor (Trane Supply, Carrier, Lennox, Goodman, Gemaire). Other parts get a short list of supply houses by brand and part type. *Price, stock and distance checks are a later step.*
 4. **Gets approval.** Admins with the **Approver** switch on get a text and a link. The first approval counts, and the technician is texted right away. If every approver is switched off, the technician gets the recommendation directly.
 
-The bot never orders anything, and only ever **reads** QuickBooks.
+The bot never orders anything, and only ever **reads** QuickBooks. It only answers phone numbers an admin has added; texts from anyone else get no reply.
+
+Supply houses can be marked **call to confirm stock** (technicians are told to call ahead; automatic calls come later), and can hold an encrypted **website login** and use a **verification mailbox** (Gmail or Outlook) or the bot's own number for sign-in codes. Those are groundwork for the price and stock lookups in a later step.
 
 ## What technicians do
 
@@ -58,3 +60,5 @@ Code map:
 | `src/quickbooks/` | QuickBooks connection and the nightly read of invoices |
 | `src/web/` | Admin website, approval links, Twilio webhook |
 | `src/transcribe.ts` | Voice notes to text (Deepgram) |
+| `src/secrets.ts`, `src/supplyLogins.ts` | Encrypted storage of supply house website logins |
+| `src/verification.ts` | Sign-in codes from texts and the Gmail/Outlook verification mailbox |

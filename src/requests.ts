@@ -19,6 +19,7 @@ import {
   type WarrantyResult,
   evaluateWarranty,
   formatDate,
+  houseLabel,
   normalizeBrand,
   suggestSupplyHouses,
   todayIn,
@@ -96,19 +97,19 @@ export function buildRecommendation(db: DB, submission: PartsSubmission, warrant
   const lines: string[] = [];
 
   if (warranty.parts.status === "covered") {
+    const claimHouse = warrantyHouseFor(brand, houses);
     lines.push(
-      warranty.claimThrough
-        ? `Get it: ${warranty.claimThrough} (warranty claim, bring model & serial)`
-        : `Get it: the ${brand || "brand"} distributor (warranty claim, bring model & serial)`,
+      claimHouse
+        ? `Get it: ${houseLabel(claimHouse)}. Warranty claim, bring model & serial.`
+        : `Get it: the ${brand || "brand"} distributor. Warranty claim, bring model & serial.`,
     );
   } else {
     const suggested = suggestSupplyHouses(brand, submission.part_category, houses);
     if (warranty.parts.status === "check") {
       const claimHouse = warrantyHouseFor(brand, houses);
-      lines.push(`If covered: ${claimHouse ? claimHouse.name : "the brand distributor"} (warranty claim)`);
+      lines.push(`If covered: ${claimHouse ? houseLabel(claimHouse) : "the brand distributor"}. Warranty claim.`);
     }
-    lines.push(`Buy from: ${suggested.length ? suggested.map((h) => h.name).join(", ") : "any supply house"}`);
-    lines.push("Price/stock check coming soon: call ahead.");
+    lines.push(`Buy from: ${suggested.length ? suggested.map(houseLabel).join(", ") : "any supply house"}`);
   }
   return lines.join("\n");
 }

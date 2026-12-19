@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { Coverage, SupplyHouse } from "../src/db.js";
 import { addYears, decodeSerial, evaluateWarranty, suggestSupplyHouses } from "../src/warranty.js";
 
+const extra = { website_url: "", confirm_by_call: 0, login_username_enc: "", login_password_enc: "", login_updated_at: null };
 const houses: SupplyHouse[] = [
-  { id: 1, name: "Trane Supply", phone: "", carries_brands: "Trane, American Standard", warranty_brands: "Trane, American Standard", specialties: "", notes: "", sort_order: 10 },
-  { id: 2, name: "Gemaire Distributors", phone: "", carries_brands: "Rheem, Ruud", warranty_brands: "Rheem, Ruud", specialties: "universal", notes: "", sort_order: 50 },
-  { id: 3, name: "Johnstone Supply", phone: "", carries_brands: "", warranty_brands: "", specialties: "universal, capacitor, contactor, motor", notes: "", sort_order: 60 },
-  { id: 4, name: "Economic Electric Motors", phone: "", carries_brands: "", warranty_brands: "", specialties: "motor, capacitor", notes: "", sort_order: 80 },
+  { id: 1, name: "Trane Supply", phone: "", carries_brands: "Trane, American Standard", warranty_brands: "Trane, American Standard", specialties: "", notes: "", sort_order: 10, ...extra },
+  { id: 2, name: "Gemaire Distributors", phone: "", carries_brands: "Rheem, Ruud", warranty_brands: "Rheem, Ruud", specialties: "universal", notes: "", sort_order: 50, ...extra },
+  { id: 3, name: "Johnstone Supply", phone: "", carries_brands: "", warranty_brands: "", specialties: "universal, capacitor, contactor, motor", notes: "", sort_order: 60, ...extra },
+  { id: 4, name: "Economic Electric Motors", phone: "", carries_brands: "", warranty_brands: "", specialties: "motor, capacitor", notes: "", sort_order: 80, ...extra },
 ];
 
 function coverage(partial: Partial<Coverage>): Coverage {

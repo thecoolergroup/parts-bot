@@ -1,6 +1,6 @@
 # Setup guide
 
-You need five things: a place to run the app, Claude, a texting number, QuickBooks access, and (optionally) voice-note transcription. Do steps 1–3 first: Twilio texting registration can take a week or two, so start it early.
+You need: a place to run the app, Claude, a texting number, QuickBooks access, an encryption key for stored logins, and optionally voice-note transcription and a verification mailbox. Do steps 1–3 first: Twilio texting registration can take a week or two, so start it early.
 
 Technicians don't need any account: they just text the bot's number.
 
@@ -38,7 +38,23 @@ Without it, voice notes get a reply asking the technician to use the microphone 
 1. Create an account at **deepgram.com** and create an API key.
 2. Set `DEEPGRAM_API_KEY`.
 
-## 5. Deploy
+## 5. Stored logins and the verification mailbox
+
+**Encryption key.** Supply house website logins and the mailbox password are stored encrypted. Generate a key with `openssl rand -hex 32` and set it as `CREDENTIALS_KEY`. Keep a copy in your password manager: if the key is lost, the saved logins have to be entered again. Logins are never shown again after saving, never written to the activity log, and never sent to the AI.
+
+**Supply house websites.** On the admin website, open **Settings → Supply houses → (name)** to set:
+- **Call to confirm stock**: technicians are told to call ahead (with the counter's number), and later the bot will make that call itself.
+- **Website address, username and password**: used by the price and stock lookups in a later step. Check each supplier's website terms, or ask your rep, before automated sign-in is turned on.
+
+**Sign-in codes.** If a supplier website sends a one-time code at sign-in, choose one of these on that supplier's account:
+1. **Text the code to the bot's phone number** (simplest). The bot saves codes texted to its number from numbers that aren't on the people list, and never replies to them.
+2. **Email the code to a verification mailbox.** Create a mailbox just for this, for example a new Gmail account, and use it as the login email on the supplier websites. Don't connect anyone's main inbox. The bot only reads mail from the last few minutes, only from the supply house website domains, and keeps only the code.
+
+Connecting the mailbox (Settings → Verification mailbox):
+- **Gmail:** turn on 2-Step Verification for the account, create an **app password** (Google Account → Security → App passwords), and enter the address and app password.
+- **Outlook / Microsoft 365:** in the Microsoft Entra admin center (or Azure portal), register an app with the redirect URI `https://YOUR-APP-ADDRESS/admin/mailbox/outlook/callback`, add the delegated Microsoft Graph permissions `Mail.Read`, `User.Read` and `offline_access`, and create a client secret. Set `MS_CLIENT_ID`, `MS_CLIENT_SECRET` and `MS_TENANT` (use `common` for an Outlook.com mailbox). Then click **Connect Outlook** and sign in as the mailbox.
+
+## 6. Deploy
 
 Any host that runs a Docker container with a **persistent disk** works (for example Render, Railway or Fly.io). On Render:
 
@@ -49,16 +65,17 @@ Any host that runs a Docker container with a **persistent disk** works (for exam
    - `PUBLIC_BASE_URL`: the service's https address, e.g. `https://parts-bot.onrender.com`
    - `SESSION_SECRET`: a long random string
    - `BOOTSTRAP_ADMIN_NAME` / `BOOTSTRAP_ADMIN_PHONE`: the first admin (gets Approver switched on)
-   - the Anthropic, Twilio, QuickBooks and Deepgram values from steps 1–4
+   - `CREDENTIALS_KEY` from step 5
+   - the Anthropic, Twilio, QuickBooks and Deepgram values from steps 1–4 (and the Microsoft values if you use Outlook)
 5. Deploy, then open `https://YOUR-APP-ADDRESS/health`: it should say `{"ok":true}`.
 
 Use a plan that stays running all the time: the app sends approval reminders and runs the nightly QuickBooks read.
 
-## 6. First run
+## 7. First run
 
 1. Go to `https://YOUR-APP-ADDRESS/login`, enter the first admin's mobile number, and type in the texted code.
-2. **Settings → People:** add your 5 technicians (Technician checked) and the other 3 admins (Admin checked). Switch **Approver** on for whoever should approve.
-3. **Settings → Supply houses:** check the brand mappings (especially which house handles Rheem/Ruud warranty claims) and add phone numbers.
+2. **Settings → People:** add your 5 technicians and the other 3 admins, one at a time or several at once by pasting lines like `Mike Rivera, 954-555-0101` (add `, admin` for admins). Switch **Approver** on for whoever should approve. **The bot only answers numbers on this list**; texts from any other number get no reply, and switching someone's Active box off stops replies to them.
+3. **Settings → Supply houses:** check the brand mappings (especially which house handles Rheem/Ruud warranty claims), add counter phone numbers, tick **Call to confirm stock** where needed, and save website logins.
 4. Connect QuickBooks (step 3.4).
 5. Have one technician text the bot a test request, and approve it by replying `YES` and the number.
 

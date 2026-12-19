@@ -147,9 +147,23 @@ describe("approval toggles", () => {
 });
 
 describe("other texts", () => {
-  it("turns away unknown numbers", async () => {
-    await handleInbound({ db, messenger }, { from: "+13055559999", body: "hi", media: [] });
-    expect(textsTo("+13055559999")[0]).toContain("isn't set up");
+  it("never replies to numbers that aren't on the list", async () => {
+    const { createMessage, calls } = scripted([]);
+    await handleInbound({ db, messenger, createMessage }, { from: "+13055559999", body: "Need a capacitor", media: [] });
+    expect(sent).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("stops replying to someone who is switched off", async () => {
+    db.prepare("UPDATE people SET active = 0 WHERE phone = ?").run(TECH);
+    await handleInbound({ db, messenger }, { from: TECH, body: "hello", media: [] });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("keeps sign-in codes texted to the bot's number without replying", async () => {
+    await handleInbound({ db, messenger }, { from: "22395", body: "Your Johnstone Supply verification code is 482913. It expires in 10 minutes.", media: [] });
+    expect(sent).toHaveLength(0);
+    expect(db.prepare("SELECT source, sender, code FROM verification_codes").get()).toEqual({ source: "sms", sender: "22395", code: "482913" });
   });
 
   it("only admins can approve", async () => {

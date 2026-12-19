@@ -239,6 +239,11 @@ function specialtyMatches(specialty: string, category: string): boolean {
   return specialty === category || category.startsWith(`${specialty}_`);
 }
 
+/** "Johnstone Supply (call to confirm stock)" for houses where stock must be confirmed by phone. */
+export function houseLabel(house: SupplyHouse): string {
+  return house.confirm_by_call ? `${house.name} (call to confirm stock${house.phone ? `: ${house.phone}` : ""})` : house.name;
+}
+
 /** Rank supply houses for an out-of-warranty part. Price and stock checks come in a later step. */
 export function suggestSupplyHouses(brand: string, category: string, houses: SupplyHouse[], limit = 3): SupplyHouse[] {
   const b = normalizeBrand(brand).toLowerCase();

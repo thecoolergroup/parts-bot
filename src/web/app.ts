@@ -10,10 +10,12 @@ import {
   type PartsRequest,
   type Person,
   type SupplyHouse,
+  type VerificationCode,
   audit,
   getPerson,
   getRequest,
   getSetting,
+  getSupplyHouse,
   listSupplyHouses,
   normalizePhone,
   setSetting,
@@ -22,7 +24,18 @@ import { type InboundDeps, handleInboundQueued } from "../inbound.js";
 import { QboClient, authorizeUrl, exchangeCode, loadTokens, newOAuthState, qboConfigured } from "../quickbooks/client.js";
 import { syncQuickBooks } from "../quickbooks/sync.js";
 import { decide, summary, verifyApprovalToken } from "../requests.js";
+import { credentialsEnabled } from "../secrets.js";
 import { type SavedMedia, downloadMedia, mediaPath, validTwilioSignature } from "../sms.js";
+import { clearLogin, hasLogin, loginUsername, saveLogin } from "../supplyLogins.js";
+import {
+  connectOutlook,
+  loadMailbox,
+  outlookAuthorizeUrl,
+  outlookConfigured,
+  removeMailbox,
+  saveGmailMailbox,
+  testMailbox,
+} from "../verification.js";
 import type { WarrantyResult } from "../warranty.js";
 import { formatDate } from "../warranty.js";
 import { SESSION_COOKIE, endSession, sendLoginCode, sessionPerson, verifyLoginCode } from "./auth.js";
@@ -125,7 +138,7 @@ function serveMedia(c: Context, file: string): Response {
 const checkbox = (name: string, on: number | boolean, disabled = false, form = "") =>
   html`<input type="checkbox" name="${name}" value="1" ${form ? raw(`form="${form}"`) : ""} ${on ? "checked" : ""} ${disabled ? "disabled" : ""} />`;
 
-export function createApp(deps: InboundDeps & { qboFetch?: typeof fetch }) {
+export function createApp(deps: InboundDeps & { qboFetch?: typeof fetch; testMailboxFn?: (db: DB) => Promise<string> }) {
   const { db, messenger } = deps;
   const app = new Hono<Env>();
   const secureCookies = config.publicBaseUrl.startsWith("https://");
@@ -399,6 +412,13 @@ export function createApp(deps: InboundDeps & { qboFetch?: typeof fetch }) {
               <label>${checkbox("is_admin", false)} Admin</label>
               <button>Add</button>
             </form>
+            <h3>Add several at once</h3>
+            <form method="post" action="/admin/people/bulk">
+              <p class="muted">One per line: name, mobile number, and optionally "admin". Lines without "admin" are added as technicians. Numbers already on the list are skipped.</p>
+              <textarea name="lines" rows="5" placeholder="Mike Rivera, 954-555-0101&#10;Carlos Tamayo, (954) 555-0103&#10;Pat Office, 954-555-0104, admin"></textarea>
+              <p><button>Add all</button></p>
+            </form>
+            <p class="muted">The bot only answers numbers on this list. Texts from any other number get no reply.</p>
           </div>
 
           <div class="card">
@@ -418,30 +438,26 @@ export function createApp(deps: InboundDeps & { qboFetch?: typeof fetch }) {
 
           <div class="card">
             <h2>Supply houses</h2>
-            <p class="muted">
-              "Warranty claims for" decides where warranty parts go. "Carries brands" and "Good for" (part types such as capacitor,
-              contactor, motor, compressor, coil, control_board, refrigerant, or universal) decide the suggestions for parts that aren't
-              under warranty.
-            </p>
+            <p class="muted">Click a supply house to edit its brands, part types, phone, "call to confirm stock" setting and website login.</p>
             <table>
-              <tr><th>Name</th><th>Phone</th><th>Warranty claims for</th><th>Carries brands</th><th>Good for</th><th>Order</th><th></th></tr>
-              ${houses.map((h: SupplyHouse) => {
-                const f = `house-${h.id}`;
-                return html`<tr>
-                  <td><form id="${f}" method="post" action="/admin/supply-houses/${h.id}"></form><input form="${f}" type="text" name="name" value="${h.name}" /></td>
-                  <td><input form="${f}" type="text" name="phone" value="${h.phone}" /></td>
-                  <td><input form="${f}" type="text" name="warranty_brands" value="${h.warranty_brands}" /></td>
-                  <td><input form="${f}" type="text" name="carries_brands" value="${h.carries_brands}" /></td>
-                  <td><input form="${f}" type="text" name="specialties" value="${h.specialties}" /></td>
-                  <td><input form="${f}" type="number" name="sort_order" value="${h.sort_order}" style="width:70px" /></td>
-                  <td><button form="${f}" class="small">Save</button></td>
-                </tr>`;
-              })}
+              <tr><th>Name</th><th>Warranty claims for</th><th>Good for</th><th>Call to confirm stock</th><th>Website login</th></tr>
+              ${houses.map(
+                (h: SupplyHouse) => html`<tr>
+                  <td><a href="/admin/supply-houses/${h.id}">${h.name}</a>${h.phone ? html`<br /><span class="muted">${h.phone}</span>` : ""}</td>
+                  <td>${h.warranty_brands}</td>
+                  <td>${h.specialties}</td>
+                  <td>${h.confirm_by_call ? "Yes" : ""}</td>
+                  <td>${hasLogin(h) ? "Saved" : h.website_url ? "Not set" : ""}</td>
+                </tr>`,
+              )}
             </table>
             <form method="post" action="/admin/supply-houses" class="row" style="margin-top:8px">
               <input type="text" name="name" placeholder="Add a supply house" required style="flex:1" />
               <button>Add</button>
             </form>
+          </div>
+
+          ${mailboxCard()}
           </div>`,
         admin,
       ),
@@ -463,7 +479,7 @@ export function createApp(deps: InboundDeps & { qboFetch?: typeof fetch }) {
     return c.redirect(`/admin/settings?msg=${encodeURIComponent(`Added ${name}.`)}`);
   });
 
-  app.post("/admin/people/:id", async (c) => {
+  app.post("/admin/people/:id{[0-9]+}", async (c) => {
     const admin = c.get("admin");
     const id = Number(c.req.param("id"));
     const person = getPerson(db, id);
@@ -497,24 +513,210 @@ export function createApp(deps: InboundDeps & { qboFetch?: typeof fetch }) {
     return c.redirect("/admin/settings");
   });
 
-  app.post("/admin/supply-houses/:id", async (c) => {
+  app.get("/admin/supply-houses/:id{[0-9]+}", (c) => {
+    const house = getSupplyHouse(db, Number(c.req.param("id")));
+    if (!house) return c.text("Not found", 404);
+    const flash = c.req.query("msg");
+    const canStore = credentialsEnabled();
+    return c.html(
+      page(
+        house.name,
+        html`${flash ? html`<div class="note">${flash}</div>` : ""}
+          <form method="post" action="/admin/supply-houses/${house.id}">
+            <div class="card">
+              <h2>${house.name}</h2>
+              <p><label>Name<br /><input type="text" name="name" value="${house.name}" required /></label></p>
+              <p><label>Phone (counter)<br /><input type="tel" name="phone" value="${house.phone}" /></label></p>
+              <p><label>${checkbox("confirm_by_call", house.confirm_by_call)} <strong>Call to confirm stock</strong> before sending a technician</label><br />
+                <span class="muted">Technicians are told to call ahead. When automatic calling is added, the bot will call this house to confirm stock.</span></p>
+              <p><label>Warranty claims for these brands<br /><input type="text" name="warranty_brands" value="${house.warranty_brands}" placeholder="e.g. Trane, American Standard" /></label></p>
+              <p><label>Carries parts for these brands<br /><input type="text" name="carries_brands" value="${house.carries_brands}" /></label></p>
+              <p><label>Good for these part types<br /><input type="text" name="specialties" value="${house.specialties}" placeholder="e.g. universal, capacitor, contactor, motor, compressor, coil, control_board, refrigerant" /></label></p>
+              <p><label>Order in lists (lower comes first)<br /><input type="number" name="sort_order" value="${house.sort_order}" style="width:100px" /></label></p>
+            </div>
+            <div class="card">
+              <h2>Website login</h2>
+              <p class="muted">For checking prices and stock on this supplier's website (a later step). The login is stored encrypted, never shown again here, and never sent to the AI. Check that the supplier's website terms allow automated access, or ask your rep.</p>
+              <p><label>Website address<br /><input type="text" name="website_url" value="${house.website_url}" placeholder="https://www.example.com" /></label></p>
+              ${!canStore
+                ? html`<p><strong>Logins can't be saved yet:</strong> CREDENTIALS_KEY isn't set on the server. See the setup guide.</p>`
+                : html`<p>${hasLogin(house)
+                      ? html`Saved login: <strong>${loginUsername(house)}</strong> (updated ${house.login_updated_at} UTC). Leave the fields empty to keep it.`
+                      : "No login saved."}</p>
+                    <p><label>Username or email<br /><input type="text" name="login_username" autocomplete="off" /></label></p>
+                    <p><label>Password<br /><input type="password" name="login_password" autocomplete="new-password" style="width:100%" /></label></p>
+                    ${hasLogin(house) ? html`<p><label>${checkbox("clear_login", false)} Remove the saved login</label></p>` : ""}`}
+              <p class="muted">If the website sends a sign-in code, set it to text the bot's phone number, or to email the verification mailbox on the Settings page.</p>
+            </div>
+            <p><button>Save</button> <a href="/admin/settings">Back to settings</a></p>
+          </form>`,
+        c.get("admin"),
+      ),
+    );
+  });
+
+  app.post("/admin/supply-houses/:id{[0-9]+}", async (c) => {
+    const admin = c.get("admin");
+    const id = Number(c.req.param("id"));
+    const house = getSupplyHouse(db, id);
+    if (!house) return c.text("Not found", 404);
     const form = await c.req.parseBody();
+    const website = String(form.website_url ?? "").trim();
+    if (website && !/^https?:\/\/[^\s]+$/i.test(website)) {
+      return c.redirect(`/admin/supply-houses/${id}?msg=${encodeURIComponent("The website address should start with https://")}`);
+    }
     const values = {
-      id: Number(c.req.param("id")),
-      name: String(form.name ?? "").trim(),
+      id,
+      name: String(form.name ?? "").trim() || house.name,
       phone: String(form.phone ?? "").trim(),
       warranty_brands: String(form.warranty_brands ?? "").trim(),
       carries_brands: String(form.carries_brands ?? "").trim(),
       specialties: String(form.specialties ?? "").trim().toLowerCase(),
       sort_order: Number(form.sort_order ?? 100) || 100,
+      website_url: website,
+      confirm_by_call: form.confirm_by_call ? 1 : 0,
     };
-    if (values.name) {
-      db.prepare(
-        "UPDATE supply_houses SET name = @name, phone = @phone, warranty_brands = @warranty_brands, carries_brands = @carries_brands, specialties = @specialties, sort_order = @sort_order WHERE id = @id",
-      ).run(values);
-      audit(db, c.get("admin").name, "supply_house_updated", JSON.stringify(values));
+    db.prepare(
+      `UPDATE supply_houses SET name = @name, phone = @phone, warranty_brands = @warranty_brands, carries_brands = @carries_brands,
+         specialties = @specialties, sort_order = @sort_order, website_url = @website_url, confirm_by_call = @confirm_by_call WHERE id = @id`,
+    ).run(values);
+    audit(db, admin.name, "supply_house_updated", JSON.stringify(values));
+
+    const username = String(form.login_username ?? "").trim();
+    const password = String(form.login_password ?? "");
+    let msg = `Saved ${values.name}.`;
+    if (form.clear_login) {
+      clearLogin(db, id);
+      audit(db, admin.name, "supply_house_login_removed", values.name);
+      msg += " Login removed.";
+    } else if (username || password) {
+      if (!username || !password) {
+        msg += " Login not saved: enter both the username and the password.";
+      } else if (!credentialsEnabled()) {
+        msg += " Login not saved: CREDENTIALS_KEY isn't set.";
+      } else {
+        saveLogin(db, id, username, password);
+        audit(db, admin.name, "supply_house_login_saved", `${values.name} (${username})`); // never the password
+        msg += " Login saved.";
+      }
     }
-    return c.redirect(`/admin/settings?msg=${encodeURIComponent(`Saved ${values.name}.`)}`);
+    return c.redirect(`/admin/supply-houses/${id}?msg=${encodeURIComponent(msg)}`);
+  });
+
+  app.post("/admin/people/bulk", async (c) => {
+    const admin = c.get("admin");
+    const form = await c.req.parseBody();
+    const lines = String(form.lines ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const added: string[] = [];
+    const problems: string[] = [];
+    const insert = db.prepare("INSERT OR IGNORE INTO people (name, phone, is_tech, is_admin) VALUES (?, ?, ?, ?)");
+    for (const line of lines) {
+      const parts = line.split(/[,\t]/).map((p) => p.trim()).filter(Boolean);
+      const isAdmin = parts.some((p) => /^admin$/i.test(p));
+      const phonePart = parts.find((p) => normalizePhone(p));
+      const name = parts.find((p) => p !== phonePart && !/^(admin|tech|technician)$/i.test(p)) ?? "";
+      const phone = phonePart ? normalizePhone(phonePart) : "";
+      if (!name || !phone) {
+        problems.push(line);
+        continue;
+      }
+      if (insert.run(name, phone, isAdmin ? 0 : 1, isAdmin ? 1 : 0).changes) added.push(name);
+    }
+    if (added.length) audit(db, admin.name, "people_bulk_added", added.join(", "));
+    const msg = `Added ${added.length} ${added.length === 1 ? "person" : "people"}.${problems.length ? ` Couldn't read: ${problems.join(" | ")}` : ""}`;
+    return c.redirect(`/admin/settings?msg=${encodeURIComponent(msg)}`);
+  });
+
+  // ---------- Verification mailbox (sign-in codes from supplier websites) ----------
+  function mailboxCard(): Body {
+    const box = loadMailbox(db);
+    const codes = db.prepare("SELECT * FROM verification_codes ORDER BY received_at DESC LIMIT 10").all() as VerificationCode[];
+    return html`<div class="card">
+      <h2>Verification mailbox</h2>
+      <p class="muted">
+        Some supplier websites email a sign-in code. The bot can read those codes from one mailbox. It only looks at the last few minutes
+        of mail, only from the supply house website addresses saved above, and keeps only the code. Use a mailbox made just for this
+        (for example a new Gmail account used as the login email on supplier websites), not anyone's main inbox. Codes texted to the
+        bot's phone number are picked up automatically.
+      </p>
+      ${box
+        ? html`<p>Connected: <strong>${box.address}</strong> (${box.provider === "gmail" ? "Gmail" : "Outlook"})</p>
+            <div class="row">
+              <form method="post" action="/admin/mailbox/test"><button>Test connection</button></form>
+              <form method="post" action="/admin/mailbox/remove"><button class="red">Disconnect</button></form>
+            </div>`
+        : !credentialsEnabled()
+          ? html`<p><strong>Can't connect yet:</strong> CREDENTIALS_KEY isn't set on the server.</p>`
+          : html`<h3>Gmail</h3>
+              <p class="muted">Turn on 2-Step Verification for the Gmail account, create an app password (Google Account → Security → App passwords), and enter it here.</p>
+              <form method="post" action="/admin/mailbox/gmail" class="row">
+                <input type="text" name="address" placeholder="partsbot@gmail.com" required style="flex:1;min-width:180px" />
+                <input type="password" name="app_password" placeholder="16-character app password" required autocomplete="new-password" style="flex:1;min-width:180px" />
+                <button>Connect Gmail</button>
+              </form>
+              <h3>Outlook / Microsoft 365</h3>
+              ${outlookConfigured()
+                ? html`<a href="/admin/mailbox/outlook/connect"><button>Connect Outlook</button></a>`
+                : html`<p class="muted">Needs MS_CLIENT_ID and MS_CLIENT_SECRET on the server. See the setup guide.</p>`}`}
+      ${codes.length
+        ? html`<h3>Recent sign-in codes</h3>
+            <table>
+              <tr><th>Received (UTC)</th><th>From</th><th>Code</th></tr>
+              ${codes.map((r) => html`<tr><td>${r.received_at}</td><td>${r.source === "sms" ? "Text" : "Email"}: ${r.sender}</td><td>${r.code}</td></tr>`)}
+            </table>`
+        : ""}
+    </div>`;
+  }
+
+  app.post("/admin/mailbox/gmail", async (c) => {
+    const form = await c.req.parseBody();
+    const address = String(form.address ?? "").trim();
+    const password = String(form.app_password ?? "");
+    if (!/^[^@\s]+@[^@\s]+$/.test(address) || !password) return c.redirect(`/admin/settings?msg=${encodeURIComponent("Enter the Gmail address and app password.")}`);
+    saveGmailMailbox(db, address, password);
+    audit(db, c.get("admin").name, "mailbox_connected", `gmail ${address}`);
+    try {
+      await (deps.testMailboxFn ?? testMailbox)(db);
+      return c.redirect(`/admin/settings?msg=${encodeURIComponent(`Connected ${address}.`)}`);
+    } catch (err) {
+      return c.redirect(`/admin/settings?msg=${encodeURIComponent(`Saved, but signing in to ${address} failed: ${(err as Error).message}`)}`);
+    }
+  });
+
+  app.get("/admin/mailbox/outlook/connect", (c) => {
+    if (!outlookConfigured()) return c.redirect("/admin/settings");
+    const state = newOAuthState();
+    setSetting(db, "ms_oauth_state", state);
+    return c.redirect(outlookAuthorizeUrl(state));
+  });
+
+  app.get("/admin/mailbox/outlook/callback", async (c) => {
+    const { code, state } = c.req.query();
+    if (!code || !state || state !== getSetting(db, "ms_oauth_state")) {
+      return c.redirect(`/admin/settings?msg=${encodeURIComponent("Outlook connection failed. Try again.")}`);
+    }
+    try {
+      const address = await connectOutlook(db, code);
+      audit(db, c.get("admin").name, "mailbox_connected", `outlook ${address}`);
+      return c.redirect(`/admin/settings?msg=${encodeURIComponent(`Connected ${address}.`)}`);
+    } catch (err) {
+      return c.redirect(`/admin/settings?msg=${encodeURIComponent(`Outlook connection failed: ${(err as Error).message}`)}`);
+    }
+  });
+
+  app.post("/admin/mailbox/test", async (c) => {
+    try {
+      const address = await (deps.testMailboxFn ?? testMailbox)(db);
+      return c.redirect(`/admin/settings?msg=${encodeURIComponent(`Signed in to ${address} successfully.`)}`);
+    } catch (err) {
+      return c.redirect(`/admin/settings?msg=${encodeURIComponent(`Mailbox test failed: ${(err as Error).message}`)}`);
+    }
+  });
+
+  app.post("/admin/mailbox/remove", (c) => {
+    removeMailbox(db);
+    audit(db, c.get("admin").name, "mailbox_disconnected");
+    return c.redirect(`/admin/settings?msg=${encodeURIComponent("Mailbox disconnected.")}`);
   });
 
   // ---------- QuickBooks connection ----------
