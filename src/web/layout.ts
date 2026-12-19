@@ -32,8 +32,8 @@ button.light,.button.light{background:#e7edf3;color:#123b5c}
 .big{display:block;width:100%;text-align:center;padding:16px;font-size:18px;font-weight:600}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.muted{color:#5b6575;font-size:14px}
 .photos img{max-width:160px;max-height:160px;border-radius:8px;margin:4px;object-fit:cover}
-.note{background:#eef4fa;border-left:4px solid #123b5c;padding:8px 12px;margin:8px 0;border-radius:4px}
-.warn{background:#fff3cd;border-left:4px solid #b88700;padding:8px 12px;margin:8px 0;border-radius:4px}
+.note{overflow-wrap:anywhere;background:#eef4fa;border-left:4px solid #123b5c;padding:8px 12px;margin:8px 0;border-radius:4px}
+.warn{overflow-wrap:anywhere;background:#fff3cd;border-left:4px solid #b88700;padding:8px 12px;margin:8px 0;border-radius:4px}
 .timeline{list-style:none;padding:0;margin:0}
 .timeline li{position:relative;padding:0 0 14px 28px}
 .timeline li:before{content:"";position:absolute;left:6px;top:4px;width:12px;height:12px;border-radius:50%;background:#c5cbd3}

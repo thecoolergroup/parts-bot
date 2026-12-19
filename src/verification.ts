@@ -158,8 +158,29 @@ async function msToken(body: Record<string, string>, fetchFn: typeof fetch): Pro
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: config.microsoft.clientId, client_secret: config.microsoft.clientSecret, scope: MS_SCOPES, ...body }),
   });
-  if (!res.ok) throw new Error(`Microsoft sign-in failed: ${res.status} ${await res.text()}`);
+  if (!res.ok) {
+    const text = await res.text();
+    console.error(`Microsoft sign-in failed: ${res.status} ${text}`);
+    throw new Error(microsoftErrorMessage(text));
+  }
   return (await res.json()) as { access_token: string; refresh_token?: string };
+}
+
+/** Plain-English messages for the Microsoft setup mistakes people usually make. The full error goes to the server log. */
+export function microsoftErrorMessage(body: string): string {
+  let codes: number[] = [];
+  try {
+    codes = (JSON.parse(body) as { error_codes?: number[] }).error_codes ?? [];
+  } catch {
+    /* not JSON */
+  }
+  const has = (code: number) => codes.includes(code);
+  if (has(7000215)) return "Microsoft rejected the client secret. In Render, MS_CLIENT_SECRET must be the secret's Value, not its Secret ID. Create a new secret in Entra and copy the Value right away.";
+  if (has(7000222)) return "The client secret has expired. Create a new one in Entra and put its Value in MS_CLIENT_SECRET in Render.";
+  if (has(700016)) return "Microsoft doesn't recognize MS_CLIENT_ID. Copy the Application (client) ID from the app's Overview page in Entra.";
+  if (has(50011) || has(500113)) return "The redirect URI doesn't match. In Entra, add the exact address shown on this page under Authentication → Web.";
+  if (has(65001)) return "The app hasn't been given permission yet. In Entra, add Mail.Read, User.Read and offline_access and grant consent.";
+  return "Microsoft sign-in failed. The details are in the server log.";
 }
 
 export async function connectOutlook(db: DB, code: string, fetchFn: typeof fetch = fetch): Promise<string> {

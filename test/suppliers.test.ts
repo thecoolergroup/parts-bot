@@ -145,3 +145,12 @@ describe("sign-in codes", () => {
     expect(settings).not.toContain("abcd");
   });
 });
+
+describe("Microsoft error messages", () => {
+  it("explains a Secret ID pasted in place of the secret Value", async () => {
+    const { microsoftErrorMessage } = await import("../src/verification.js");
+    const msg = microsoftErrorMessage(JSON.stringify({ error: "invalid_client", error_codes: [7000215] }));
+    expect(msg).toContain("not its Secret ID");
+    expect(microsoftErrorMessage("<html>oops</html>")).toBe("Microsoft sign-in failed. The details are in the server log.");
+  });
+});
