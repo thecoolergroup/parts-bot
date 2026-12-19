@@ -546,6 +546,9 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
                     <p><label>Password<br /><input type="password" name="login_password" autocomplete="new-password" style="width:100%" /></label></p>
                     ${hasLogin(house) ? html`<p><label>${checkbox("clear_login", false)} Remove the saved login</label></p>` : ""}`}
               <p class="muted">If the website sends a sign-in code, set its login email to the verification mailbox on the Settings page.</p>
+              <p style="margin-top:14px"><label>${checkbox("automation_permission", !!house.automation_permission)} <strong>Written permission on file</strong> from this supplier to use automated tools on its website</label><br />
+                <span class="muted">Tick this only when you have it in writing. Then the bot accepts this site's terms pop-ups, even ones that limit bots, and carries on. Without it, the bot stops at terms that forbid bots and tells the office.</span></p>
+              <p><label>Who gave it and when<br /><input type="text" name="automation_permission_note" value="${house.automation_permission_note ?? ""}" placeholder="e.g. Email from Jane Doe, branch manager, Dec 20 2026" /></label></p>
             </div>
             <p><button>Save</button> <a href="/admin/settings">Back to settings</a></p>
           </form>
@@ -578,11 +581,14 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
       map_address: String(form.map_address ?? "").trim(),
       login_steps: String(form.login_steps ?? "").trim().slice(0, 2000),
       confirm_by_call: form.confirm_by_call ? 1 : 0,
+      automation_permission: form.automation_permission ? 1 : 0,
+      automation_permission_note: String(form.automation_permission_note ?? "").trim().slice(0, 300),
     };
     db.prepare(
       `UPDATE supply_houses SET name = @name, phone = @phone, warranty_brands = @warranty_brands, carries_brands = @carries_brands,
          specialties = @specialties, sort_order = @sort_order, website_url = @website_url, branch = @branch, map_address = @map_address,
-         login_steps = @login_steps, confirm_by_call = @confirm_by_call WHERE id = @id`,
+         login_steps = @login_steps, confirm_by_call = @confirm_by_call, automation_permission = @automation_permission,
+         automation_permission_note = @automation_permission_note WHERE id = @id`,
     ).run(values);
     audit(db, admin.name, "supply_house_updated", JSON.stringify(values));
     // New sign-in steps from the office: the bot's own notes from earlier visits may contradict them, so drop those.

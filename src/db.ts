@@ -42,6 +42,8 @@ export interface SupplyHouse {
   website_url: string;
   branch: string; // the branch we use, e.g. "Dania Beach - #468 - 3224 SW 30th Ave."
   login_steps: string; // how to get to the sign-in form on their website
+  automation_permission?: number; // 1 = the office has the supplier's written permission to use automated tools on the site
+  automation_permission_note?: string; // who gave it and when, as the office recorded it
   browser_state_enc: string; // encrypted cookies from the last sign-in, so the next check can skip signing in
   browser_tips: string; // what the website checker learned about this site last time (no secrets)
   map_address: string; // street address for drive times, when the branch text isn't one
@@ -400,6 +402,8 @@ function migrate(db: DB): void {
   addColumn("supply_houses", "website_url", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "branch", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "login_steps", "TEXT NOT NULL DEFAULT ''");
+  addColumn("supply_houses", "automation_permission", "INTEGER NOT NULL DEFAULT 0");
+  addColumn("supply_houses", "automation_permission_note", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "browser_state_enc", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "browser_tips", "TEXT NOT NULL DEFAULT ''");
   addColumn("price_checks", "attempts", "INTEGER NOT NULL DEFAULT 0");

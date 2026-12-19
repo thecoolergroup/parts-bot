@@ -309,6 +309,31 @@ describe("website check", () => {
     expect(outcome.steps.map((s) => s.action)).toEqual(["open", "open", "type_text failed", "choose", "click", "type", "gave up"]);
   });
 
+  it("accepts terms that limit bots only when written permission is on file", async () => {
+    const firstPrompt = async () => {
+      const model = scriptedBrowsing([() => ({ name: "give_up", input: { reason: "test done" } })]);
+      await check(model.createMessage);
+      return model.seen[0];
+    };
+    expect(await firstPrompt()).toContain("If terms you're asked to accept forbid bots, AI agents or automated tools, don't accept them");
+
+    db.prepare("INSERT INTO people (name, phone, is_admin) VALUES ('Dan', '+15550000002', 1)").run();
+    const asDan = await signedIn(createApp({ db, notifier: recordingNotifier().notifier }), db, 1);
+    await asDan(`/admin/supply-houses/${houseId}`, {
+      method: "POST",
+      body: new URLSearchParams({
+        name: "Johnstone Supply", website_url: supplier.url(), branch: "Dania Beach - #468",
+        automation_permission: "1", automation_permission_note: "Email from branch manager, Dec 20 2026",
+      }),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    });
+    expect(getSupplyHouse(db, houseId)).toMatchObject({ automation_permission: 1, automation_permission_note: "Email from branch manager, Dec 20 2026" });
+    const prompt = await firstPrompt();
+    expect(prompt).toContain("The office has written permission from Johnstone Supply to use automated tools on this website (Email from branch manager, Dec 20 2026)");
+    expect(prompt).toContain("accept it for the company, even if the terms limit bots");
+    expect(prompt).not.toContain("don't accept them");
+  });
+
   it("won't type the password on a different website", async () => {
     const model = scriptedBrowsing([
       (p) => ({ name: "click", input: { element: ref(p, /\[(\d+)\] link "Partner login"/) } }),
