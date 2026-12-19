@@ -53,25 +53,23 @@ Connecting the mailbox (Settings → Verification mailbox):
 
 ## 6. Deploy
 
-Any host that runs a Docker container with a **persistent disk** works (for example Render, Railway or Fly.io). On Render:
+The repository includes a Render blueprint (`render.yaml`), so Render sets most things up itself. Any other host that runs a Docker container with a persistent disk works too; use `.env.example` for the settings.
 
-1. Push this code to a private GitHub repository.
-2. In Render, create a **Web Service** from the repository. It finds the `Dockerfile`.
-3. Add a **Disk** mounted at `/app/data` (1 GB is plenty to start). This keeps the database and photos.
-4. Add the environment variables from `.env.example`:
-   - `PUBLIC_BASE_URL`: the service's https address, e.g. `https://parts-bot.onrender.com`
-   - `SESSION_SECRET`: a long random string
+1. Sign up at **render.com** with your GitHub account, and allow Render to see the `parts-bot` repository.
+2. **New → Blueprint**, pick `parts-bot`, and click through. Render asks for:
    - `COMPANY_NAME`: shown in the app's title, e.g. `Fleming Brothers`
-   - `BOOTSTRAP_ADMIN_NAME` / `BOOTSTRAP_ADMIN_PHONE`: the first admin (gets Approver switched on)
-   - `CREDENTIALS_KEY` from step 5
-   - the Anthropic, QuickBooks and Deepgram values from steps 1–4 (and the Microsoft values if you use Outlook)
-5. Deploy, then open `https://YOUR-APP-ADDRESS/health`: it should say `{"ok":true}`.
+   - `BOOTSTRAP_ADMIN_NAME` / `BOOTSTRAP_ADMIN_PHONE`: you, the first admin (gets Approver switched on)
+   - `ANTHROPIC_API_KEY` from step 1
+   - `QBO_CLIENT_ID` / `QBO_CLIENT_SECRET` from step 3 (can be left empty and added later under **Environment**)
+   - `DEEPGRAM_API_KEY` from step 4 (optional; leave empty to skip voice notes)
+3. Render creates the service on the Starter plan with a 1 GB disk for the database and photos, and generates `SESSION_SECRET` and `CREDENTIALS_KEY`. Copy `CREDENTIALS_KEY` (service → **Environment**) into your password manager.
+4. When the deploy finishes, open the service's address plus `/health`: it should say `{"ok":true}`. The app finds its own address on Render; on another host, set `PUBLIC_BASE_URL`.
 
-Use a plan that stays running all the time: the app sends approval reminders and runs the nightly QuickBooks read.
+Changing a setting later: service → **Environment** → edit → **Save, rebuild and deploy**. Pushing to `main` on GitHub redeploys automatically.
 
 ## 7. First run
 
-1. Open the host's log: on first start the app prints a sign-in link for the first admin. Open it on your phone and tap **Sign in**. (Lost it? Run `npm run signin-link -- <your mobile number>` in the host's shell.) On iPhone, add the app to the Home Screen, open it from there, and tap **Turn on notifications**.
+1. Open the service's **Logs** in Render: on first start the app prints a sign-in link for the first admin. Open it on your phone and tap **Sign in**. (Lost it? Run `npm run signin-link -- <your mobile number>` in the host's shell.) On iPhone, add the app to the Home Screen, open it from there, and tap **Turn on notifications**.
 2. **Settings → People:** add your 5 technicians and the other 3 admins, one at a time or several at once by pasting lines like `Mike Rivera, 954-555-0101` (add `, admin` for admins). Switch **Approver** on for whoever should approve. Then tap **Sign-in link** for each person and let them scan the QR code with their phone. **Only people on this list can sign in**, and switching someone's Active box off signs them out everywhere. Make sure every approver turns on notifications: Settings warns about any who haven't.
 3. **Settings → Supply houses:** check the brand mappings (especially which house handles Rheem/Ruud warranty claims), add counter phone numbers, tick **Call to confirm stock** where needed, and save website logins.
 4. Connect QuickBooks (step 3.4).

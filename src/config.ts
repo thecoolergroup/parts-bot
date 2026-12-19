@@ -6,7 +6,8 @@ function env(name: string, fallback = ""): string {
 
 export const config = {
   port: Number(env("PORT", "3000")),
-  publicBaseUrl: env("PUBLIC_BASE_URL", "http://localhost:3000").replace(/\/$/, ""),
+  // On Render, RENDER_EXTERNAL_URL is set automatically to the service's https address.
+  publicBaseUrl: env("PUBLIC_BASE_URL", env("RENDER_EXTERNAL_URL", "http://localhost:3000")).replace(/\/$/, ""),
   sessionSecret: env("SESSION_SECRET", "dev-only-secret-change-me"),
   databasePath: env("DATABASE_PATH", "./data/partsbot.db"),
   mediaDir: env("MEDIA_DIR", "./data/media"),

@@ -1,0 +1,38 @@
+# Render blueprint: Render → New → Blueprint → pick this repository.
+# Render asks for the values marked "sync: false" when you create it; the rest are filled in.
+services:
+  - type: web
+    name: parts-bot
+    runtime: docker
+    plan: starter # a disk needs a paid plan; starter stays running all the time (reminders, nightly QuickBooks read)
+    region: virginia
+    healthCheckPath: /health
+    disk:
+      name: data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: CREDENTIALS_KEY
+        generateValue: true # encrypts saved supply house logins; copy it to your password manager once the service exists
+      - key: TIMEZONE
+        value: America/New_York
+      - key: COMPANY_NAME
+        sync: false
+      - key: BOOTSTRAP_ADMIN_NAME
+        sync: false
+      - key: BOOTSTRAP_ADMIN_PHONE
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: CLAUDE_MODEL
+        value: claude-opus-5-5
+      - key: QBO_CLIENT_ID
+        sync: false
+      - key: QBO_CLIENT_SECRET
+        sync: false
+      - key: QBO_ENVIRONMENT
+        value: production
+      - key: DEEPGRAM_API_KEY
+        sync: false
