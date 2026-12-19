@@ -314,7 +314,7 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
 
           <div class="card">
             <h2>Supply houses</h2>
-            <p class="muted">Click a supply house to edit its brands, part types, phone, "call to confirm stock" setting and website login.</p>
+            <p class="muted">Click a supply house to edit its branch, brands, part types, phone, "call to confirm stock" setting and website login.</p>
             <div class="list">
               ${houses.map(
                 (h: SupplyHouse) => html`<a class="item linkitem" href="/admin/supply-houses/${h.id}">
@@ -325,6 +325,7 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
                       ${hasLogin(h) ? html`<span class="pill covered">Login saved</span>` : ""}
                     </span>
                   </div>
+                  ${h.branch ? html`<div>📍 ${h.branch}</div>` : ""}
                   ${h.phone ? html`<div class="muted">${h.phone}</div>` : ""}
                   ${h.warranty_brands ? html`<div><span class="muted">Warranty claims:</span> ${h.warranty_brands}</div>` : ""}
                   ${h.specialties ? html`<div><span class="muted">Good for:</span> ${prettyList(h.specialties)}</div>` : ""}
@@ -406,6 +407,8 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
             <div class="card">
               <h2>${house.name}</h2>
               <p><label>Name<br /><input type="text" name="name" value="${house.name}" required /></label></p>
+              <p><label>Branch we use<br /><input type="text" name="branch" value="${house.branch}" placeholder="e.g. Dania Beach - #468 - 3224 SW 30th Ave." /></label><br />
+                <span class="muted">Shown to technicians with a map link, so they know which location to go to.</span></p>
               <p><label>Phone (counter)<br /><input type="tel" name="phone" value="${house.phone}" /></label></p>
               <p><label>${checkbox("confirm_by_call", house.confirm_by_call)} <strong>Call to confirm stock</strong> before sending a technician</label><br />
                 <span class="muted">Technicians are told to call ahead. When automatic calling is added, the bot will call this house to confirm stock.</span></p>
@@ -418,6 +421,8 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
               <h2>Website login</h2>
               <p class="muted">For checking prices and stock on this supplier's website (a later step). The login is stored encrypted, never shown again here, and never sent to the AI. Check that the supplier's website terms allow automated access, or ask your rep.</p>
               <p><label>Website address<br /><input type="text" name="website_url" value="${house.website_url}" placeholder="https://www.example.com" /></label></p>
+              <p><label>How to sign in<br /><textarea name="login_steps" rows="3" placeholder="e.g. Click Sign In at the top right, then choose the branch">${house.login_steps}</textarea></label><br />
+                <span class="muted">Steps to reach the sign-in form and pick your branch. Don't put the password here.</span></p>
               ${!canStore
                 ? html`<p><strong>Logins can't be saved yet:</strong> CREDENTIALS_KEY isn't set on the server. See the setup guide.</p>`
                 : html`<p>${hasLogin(house)
@@ -454,11 +459,14 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
       specialties: String(form.specialties ?? "").trim().toLowerCase(),
       sort_order: Number(form.sort_order ?? 100) || 100,
       website_url: website,
+      branch: String(form.branch ?? "").trim(),
+      login_steps: String(form.login_steps ?? "").trim().slice(0, 2000),
       confirm_by_call: form.confirm_by_call ? 1 : 0,
     };
     db.prepare(
       `UPDATE supply_houses SET name = @name, phone = @phone, warranty_brands = @warranty_brands, carries_brands = @carries_brands,
-         specialties = @specialties, sort_order = @sort_order, website_url = @website_url, confirm_by_call = @confirm_by_call WHERE id = @id`,
+         specialties = @specialties, sort_order = @sort_order, website_url = @website_url, branch = @branch,
+         login_steps = @login_steps, confirm_by_call = @confirm_by_call WHERE id = @id`,
     ).run(values);
     audit(db, admin.name, "supply_house_updated", JSON.stringify(values));
 

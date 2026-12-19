@@ -250,6 +250,9 @@ export function optionsBlock(req: PartsRequest): Body {
           <strong>${i === 0 ? "★ " : ""}${o.name}</strong>
           <span class="pill ${o.role === "warranty_claim" ? "covered" : o.role === "if_covered" ? "check" : "not_covered"}">${ROLE_WORDS[o.role]}</span>
         </div>
+        ${o.branch
+          ? html`<div><a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${o.name} ${o.branch}`)}" target="_blank" rel="noopener">📍 ${o.branch}</a></div>`
+          : ""}
         <div class="muted">${o.reason}</div>
         ${o.confirm_by_call
           ? html`<div class="warn" style="margin:8px 0 0">Call to confirm stock before driving there${o.phone

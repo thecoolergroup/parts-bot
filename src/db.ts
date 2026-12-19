@@ -24,6 +24,8 @@ export interface SupplyHouse {
   notes: string;
   sort_order: number;
   website_url: string;
+  branch: string; // the branch we use, e.g. "Dania Beach - #468 - 3224 SW 30th Ave."
+  login_steps: string; // how to get to the sign-in form on their website
   confirm_by_call: number; // 1 = stock must be confirmed by phone before sending a tech
   login_username_enc: string; // encrypted, see secrets.ts
   login_password_enc: string; // encrypted, never shown or sent to Claude
@@ -330,6 +332,8 @@ function migrate(db: DB): void {
     if (!columns.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   };
   addColumn("supply_houses", "website_url", "TEXT NOT NULL DEFAULT ''");
+  addColumn("supply_houses", "branch", "TEXT NOT NULL DEFAULT ''");
+  addColumn("supply_houses", "login_steps", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "confirm_by_call", "INTEGER NOT NULL DEFAULT 0");
   addColumn("supply_houses", "login_username_enc", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "login_password_enc", "TEXT NOT NULL DEFAULT ''");

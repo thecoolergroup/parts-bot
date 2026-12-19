@@ -72,6 +72,7 @@ const STATUS_WORDS: Record<string, string> = {
 export interface SupplyOption {
   house_id: number;
   name: string;
+  branch?: string; // missing on requests saved before branches were added
   role: "warranty_claim" | "if_covered" | "buy";
   reason: string;
   confirm_by_call: boolean;
@@ -93,6 +94,7 @@ function option(house: SupplyHouse, role: SupplyOption["role"], reason: string):
   return {
     house_id: house.id,
     name: house.name,
+    branch: house.branch,
     role,
     reason,
     confirm_by_call: !!house.confirm_by_call,

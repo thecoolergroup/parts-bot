@@ -294,6 +294,25 @@ describe("web app", () => {
     expect((await asMike("/app")).status).toBe(401);
   });
 
+  it("admin saves a supply house's branch and sign-in steps; technicians see the branch", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    const admin = await signedIn(app, db, dan.id);
+    const { id } = db.prepare("SELECT id FROM supply_houses WHERE name = 'Johnstone Supply'").get() as { id: number };
+    const res = await admin(`/admin/supply-houses/${id}`, {
+      ...form({ name: "Johnstone Supply", branch: "Dania Beach - #468 - 3224 SW 30th Ave.", login_steps: "Click Sign In first", specialties: "capacitor" }),
+    });
+    expect(res.status).toBe(302);
+    const page = await (await admin(`/admin/supply-houses/${id}`)).text();
+    expect(page).toContain("Dania Beach - #468 - 3224 SW 30th Ave.");
+    expect(page).toContain("Click Sign In first");
+
+    const { createMessage } = scripted([[toolUse("t1", "submit_parts_request", { ...submission(""), equipment_brand: "Rheem", part_category: "capacitor" })]]);
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage }, mike, { text: "cap", media: [] });
+    const reqId = (db.prepare("SELECT id FROM requests ORDER BY id DESC").get() as { id: number }).id;
+    const tech = await signedIn(app, db, mike.id);
+    expect(await (await tech(`/app/requests/${reqId}`)).text()).toContain("📍 Dania Beach - #468");
+  });
+
   it("admin makes a sign-in link with a QR code and toggles an approver", async () => {
     const app = createApp({ db, notifier: notes.notifier });
     const asDan = await signedIn(app, db, dan.id);

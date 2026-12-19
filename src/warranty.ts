@@ -239,9 +239,10 @@ function specialtyMatches(specialty: string, category: string): boolean {
   return specialty === category || category.startsWith(`${specialty}_`);
 }
 
-/** "Johnstone Supply (call to confirm stock)" for houses where stock must be confirmed by phone. */
+/** "Johnstone Supply, Dania Beach - #468 (call to confirm stock)" for houses where stock must be confirmed by phone. */
 export function houseLabel(house: SupplyHouse): string {
-  return house.confirm_by_call ? `${house.name} (call to confirm stock${house.phone ? `: ${house.phone}` : ""})` : house.name;
+  const name = house.branch ? `${house.name}, ${house.branch}` : house.name;
+  return house.confirm_by_call ? `${name} (call to confirm stock${house.phone ? `: ${house.phone}` : ""})` : name;
 }
 
 /** Rank supply houses for an out-of-warranty part. Price and stock checks come in a later step. */
