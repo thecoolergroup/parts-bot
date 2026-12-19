@@ -387,6 +387,13 @@ export function timelineBlock(req: PartsRequest, tech: Person | undefined, decid
   return html`<div class="card"><h2>Progress</h2><ul class="timeline">${steps}</ul></div>`;
 }
 
+function techLocation(req: PartsRequest): Body {
+  if (req.tech_lat == null || req.tech_lng == null) return html`<p class="muted">Tech's location: not shared</p>`;
+  const accuracy = req.tech_location_accuracy ? ` (within ${req.tech_location_accuracy < 1000 ? `${req.tech_location_accuracy} m` : `${(req.tech_location_accuracy / 1609).toFixed(1)} mi`})` : "";
+  return html`<p>Tech's location: <a href="https://www.google.com/maps/search/?api=1&query=${req.tech_lat},${req.tech_lng}" target="_blank" rel="noopener">📍 Open map</a>
+    <span class="muted">${accuracy} · ${localTime(req.tech_location_at)}</span></p>`;
+}
+
 export function partBlock(req: PartsRequest, photoUrl: (file: string) => string): Body {
   const photos = JSON.parse(req.photos_json) as string[];
   const unit = [req.equipment_brand, req.equipment_model && `model ${req.equipment_model}`, req.equipment_serial && `SN ${req.equipment_serial}`]
@@ -396,8 +403,9 @@ export function partBlock(req: PartsRequest, photoUrl: (file: string) => string)
   return html`<div class="card">
     <h2>Request #${requestCode(req.id)} ${statusPill(req.status)}</h2>
     <p><strong>${req.part_description}</strong>${req.quantity > 1 ? ` (x${req.quantity})` : ""}${req.part_number ? html`<br /><span class="muted">Part # ${req.part_number}</span>` : ""}</p>
-    <p>Job: ${req.job_label}${addressShown ? html`<br /><span class="muted">${req.address}</span>` : ""}</p>
+    <p>Job: ${req.job_label || "not given"}${addressShown ? html`<br /><span class="muted">${req.address}</span>` : ""}</p>
     <p>Unit: ${unit || "not identified"}${req.equipment_type ? html` <span class="muted">(${req.equipment_type.replace(/_/g, " ")})</span>` : ""}</p>
+    ${techLocation(req)}
     ${req.urgency === "today" ? html`<p><span class="pill pending">Needed today</span></p>` : ""}
     ${req.tech_notes ? html`<div class="note">Tech note: ${req.tech_notes}</div>` : ""}
     ${photos.length ? html`<div class="photos">${photos.map((f) => html`<a href="${photoUrl(f)}"><img src="${photoUrl(f)}" alt="photo" /></a>`)}</div>` : ""}

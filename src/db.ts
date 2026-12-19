@@ -12,6 +12,22 @@ export interface Person {
   is_admin: number;
   is_approver: number;
   active: number;
+  last_lat?: number | null;
+  last_lng?: number | null;
+  last_location_accuracy?: number | null; // meters
+  last_location_at?: string | null;
+}
+
+/** Save where a technician's phone is. Ignores anything that isn't a real position. */
+export function saveLocation(db: DB, personId: number, lat: number, lng: number, accuracy: number): boolean {
+  if (![lat, lng, accuracy].every(Number.isFinite) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || accuracy < 0) return false;
+  db.prepare("UPDATE people SET last_lat = ?, last_lng = ?, last_location_accuracy = ?, last_location_at = datetime('now') WHERE id = ?").run(
+    Math.round(lat * 1e6) / 1e6,
+    Math.round(lng * 1e6) / 1e6,
+    Math.round(accuracy),
+    personId,
+  );
+  return true;
 }
 
 export interface SupplyHouse {
@@ -118,6 +134,10 @@ export interface PartsRequest {
   created_at: string;
   options_json: string; // SupplyOption[]
   alternatives_json: string; // PartAlternative[]
+  tech_lat?: number | null;
+  tech_lng?: number | null;
+  tech_location_accuracy?: number | null;
+  tech_location_at?: string | null;
 }
 
 export interface ChatMessage {
@@ -379,6 +399,15 @@ function migrate(db: DB): void {
   addColumn("supply_houses", "login_updated_at", "TEXT");
   addColumn("requests", "options_json", "TEXT NOT NULL DEFAULT '[]'");
   addColumn("requests", "alternatives_json", "TEXT NOT NULL DEFAULT '[]'");
+  // Where the technician's phone was (for drive times to supply houses).
+  addColumn("people", "last_lat", "REAL");
+  addColumn("people", "last_lng", "REAL");
+  addColumn("people", "last_location_accuracy", "REAL");
+  addColumn("people", "last_location_at", "TEXT");
+  addColumn("requests", "tech_lat", "REAL");
+  addColumn("requests", "tech_lng", "REAL");
+  addColumn("requests", "tech_location_accuracy", "REAL");
+  addColumn("requests", "tech_location_at", "TEXT");
 }
 
 export function getSetting(db: DB, key: string): string | undefined {

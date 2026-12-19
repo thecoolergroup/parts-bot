@@ -283,7 +283,15 @@ export async function createRequest(
       JSON.stringify(options),
       JSON.stringify(alternatives),
     );
-  const req = getRequest(db, Number(info.lastInsertRowid))!;
+  const req0 = getRequest(db, Number(info.lastInsertRowid))!;
+  // Where the tech was when asking (if their phone shared it in the last 2 hours), for drive times.
+  db.prepare(
+    `UPDATE requests SET tech_lat = p.last_lat, tech_lng = p.last_lng, tech_location_accuracy = p.last_location_accuracy,
+       tech_location_at = p.last_location_at
+     FROM people p WHERE p.id = requests.tech_id AND requests.id = ? AND p.last_lat IS NOT NULL
+       AND p.last_location_at >= datetime('now', '-2 hours')`,
+  ).run(req0.id);
+  const req = getRequest(db, req0.id)!;
   // Check each suggested supplier's website for price and stock (runs in the background).
   for (const o of options) {
     if (!getSupplyHouse(db, o.house_id)?.website_url) continue;

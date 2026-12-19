@@ -4,7 +4,7 @@ import { checksForRequest } from "../priceChecks.js";
 import type { Hono } from "hono";
 import { html, raw } from "hono/html";
 import { GREETING, chatMessages, currentConversation, resetChat, sendChatMessage, type ChatDeps } from "../chat.js";
-import { requestCode, type ChatMessage, type PartsRequest, type Person, activeApprovers, getPerson, getRequest } from "../db.js";
+import { saveLocation, requestCode, type ChatMessage, type PartsRequest, type Person, activeApprovers, getPerson, getRequest } from "../db.js";
 import { type SavedMedia, MEDIA_TYPES, baseType, saveMedia } from "../media.js";
 import { cancelRequest, requestOptions } from "../requests.js";
 import { transcriptionEnabled } from "../transcribe.js";
@@ -44,7 +44,7 @@ const CHAT_SCRIPT = `
 
   function esc(s){ return String(s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
   function scroll(){ window.scrollTo(0, document.body.scrollHeight); }
-  function add(m){
+  function add(m, before){
     if (m.id && m.id <= lastId) return;
     if (m.id) lastId = m.id;
     var div = document.createElement('div');
@@ -54,12 +54,15 @@ const CHAT_SCRIPT = `
     if (m.text) html += '<div>' + esc(m.text).replace(/\\n/g,'<br>') + '</div>';
     if (m.request_id) html += '<a class="button small" href="/app/requests/'+m.request_id+'">Open request #'+String(m.request_id-1).padStart(5,'0')+'</a>';
     div.innerHTML = html;
-    thread.appendChild(div);
+    var t = document.getElementById('typing');
+    thread.insertBefore(div, before || (t && t.parentNode === thread ? t : null));
     scroll();
+    return div;
   }
   function typing(on){
     var t = document.getElementById('typing');
     if (on && !t) { t = document.createElement('div'); t.id='typing'; t.className='msg bot'; t.innerHTML='<span class="dots">Working on it…</span>'; thread.appendChild(t); scroll(); }
+    if (on && t) thread.appendChild(t);
     if (!on && t) t.remove();
   }
 
@@ -92,30 +95,61 @@ const CHAT_SCRIPT = `
     photoInput.value = '';
   };
 
+  // The phone's location goes with each message, so the office can work out drive times to supply houses.
+  var locationNoted = false;
+  function getLocation(){
+    return new Promise(function(resolve){
+      if (!navigator.geolocation) return resolve(null);
+      var done = false;
+      var timer = setTimeout(function(){ if (!done) { done = true; resolve(null); } }, 6000);
+      navigator.geolocation.getCurrentPosition(function(p){
+        if (done) return; done = true; clearTimeout(timer);
+        resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy });
+      }, function(err){
+        if (done) return; done = true; clearTimeout(timer);
+        if (err.code === 1 && !locationNoted && !localStorage.getItem('pb-location-note')) {
+          locationNoted = true; localStorage.setItem('pb-location-note', '1');
+          add({ role:'status', text:'Location is off for this app. Turn it on in your phone settings so the office can find the closest supply house.' });
+        }
+        resolve(null);
+      }, { enableHighAccuracy: false, maximumAge: 120000, timeout: 5000 });
+    });
+  }
+
+  // Messages sent while the bot is answering wait here, then go together so it reads them all at once.
+  var outbox = [];
   function send(extra){
-    if (busy) return;
     var text = input.value.trim();
     if (!text && pending.length === 0 && !extra) return;
-    var fd = new FormData();
-    fd.append('text', text);
-    pending.forEach(function(p){ fd.append('files', p.blob, p.name); });
-    if (extra) fd.append('files', extra.blob, extra.name);
-    var shown = { role:'tech', text: extra ? (text || '🎤 Voice note') : text, photos: pending.map(function(p){ return URL.createObjectURL(p.blob); }) };
-    add(shown);
+    var files = pending.slice();
+    if (extra) files.push(extra);
+    var bubble = add({ role:'tech', text: extra ? (text || '🎤 Voice note') : text, photos: pending.map(function(p){ return URL.createObjectURL(p.blob); }) });
     input.value = ''; pending = []; preview.innerHTML = '';
-    busy = true; sendBtn.disabled = true; typing(true);
-    fetch('/app/chat/send', { method:'POST', body: fd }).then(function(r){
+    outbox.push({ text: text, files: files, bubble: bubble });
+    if (!busy) next();
+  }
+
+  function next(){
+    var batch = outbox.splice(0, outbox.length);
+    if (batch.length === 0) { busy = false; typing(false); return; }
+    busy = true; typing(true);
+    var fd = new FormData();
+    fd.append('text', batch.map(function(b){ return b.text; }).filter(Boolean).join('\\n'));
+    batch.forEach(function(b){ b.files.forEach(function(f){ fd.append('files', f.blob, f.name); }); });
+    getLocation().then(function(loc){
+      if (loc) { fd.append('lat', loc.lat); fd.append('lng', loc.lng); fd.append('accuracy', loc.accuracy); }
+      return fetch('/app/chat/send', { method:'POST', body: fd });
+    }).then(function(r){
       if (!r.ok) throw new Error('send failed');
       return r.json();
     }).then(function(data){
-      typing(false);
-      // Replace the optimistic bubble with what the server saved.
-      thread.removeChild(thread.querySelectorAll('.msg.tech')[thread.querySelectorAll('.msg.tech').length-1]);
-      data.messages.forEach(add);
+      // Replace the bubbles with what the server saved, keeping newer waiting messages below the reply.
+      batch.forEach(function(b){ b.bubble.remove(); });
+      var anchor = outbox.length ? outbox[0].bubble : null;
+      data.messages.forEach(function(m){ add(m, anchor); });
     }).catch(function(){
-      typing(false);
-      add({role:'bot', text:'That didn\\'t send. Check your signal and try again.'});
-    }).finally(function(){ busy = false; sendBtn.disabled = false; });
+      add({role:'bot', text:'That didn\\'t send. Check your signal and try again.'}, outbox.length ? outbox[0].bubble : null);
+    }).finally(next);
   }
 
   form.onsubmit = function(e){ e.preventDefault(); send(); };
@@ -246,6 +280,7 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
       media.push(saveMedia(Buffer.from(await file.arrayBuffer()), type));
     }
     if (!text.trim() && media.length === 0) return c.json({ error: "Empty message" }, 400);
+    if (form.lat !== undefined) saveLocation(db, person.id, Number(form.lat), Number(form.lng), Number(form.accuracy));
     const result = await sendChatMessage(deps, person, { text, media });
     return c.json({ messages: result.messages.map(messageJson), requestId: result.requestId ?? null });
   });

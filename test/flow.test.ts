@@ -193,6 +193,18 @@ describe("web app", () => {
     expect((await app.request(link)).status).toBe(410);
   });
 
+  it("serves page scripts that run (no syntax errors)", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    db.prepare("UPDATE people SET is_admin = 1 WHERE id = ?").run(mike.id);
+    const as = await signedIn(app, db, mike.id);
+    for (const path of ["/app", "/app/chat", "/admin/", "/admin/settings"]) {
+      const page = await (await as(path)).text();
+      for (const [, script] of page.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+        expect(() => new Function(script), `${path}: ${script.slice(0, 80)}`).not.toThrow();
+      }
+    }
+  });
+
   it("keeps people signed in while they use the app", async () => {
     const app = createApp({ db, notifier: notes.notifier });
     const as = await signedIn(app, db, mike.id);

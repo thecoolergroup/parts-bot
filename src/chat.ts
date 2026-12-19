@@ -36,7 +36,7 @@ const CLAUDE_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "ima
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 export const GREETING =
-  "What part do you need? Tell me the job (customer name or address), send a photo of the unit's data plate, and describe the part. A photo of the old part's label helps too.";
+  "What part do you need? Give me the specs (for example 45/5 MFD 440V capacitor) or send a photo of the old part's label. The job name or a data plate photo is optional, but it lets me check the warranty.";
 
 // ---------- Conversations ----------
 
