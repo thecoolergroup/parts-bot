@@ -44,6 +44,11 @@ export interface SupplyHouse {
   login_steps: string; // how to get to the sign-in form on their website
   browser_state_enc: string; // encrypted cookies from the last sign-in, so the next check can skip signing in
   browser_tips: string; // what the website checker learned about this site last time (no secrets)
+  map_address: string; // street address for drive times, when the branch text isn't one
+  geo_query: string; // the address geo_lat/geo_lng were found for
+  geo_lat: number | null;
+  geo_lng: number | null;
+  geo_label: string; // what the map service called the place it found
   confirm_by_call: number; // 1 = stock must be confirmed by phone before sending a tech
   login_username_enc: string; // encrypted, see secrets.ts
   login_password_enc: string; // encrypted, never shown or sent to Claude
@@ -138,6 +143,7 @@ export interface PartsRequest {
   tech_lng?: number | null;
   tech_location_accuracy?: number | null;
   tech_location_at?: string | null;
+  drive_json?: string; // DriveTimes, see driveTimes.ts
 }
 
 export interface ChatMessage {
@@ -400,6 +406,13 @@ function migrate(db: DB): void {
   addColumn("requests", "options_json", "TEXT NOT NULL DEFAULT '[]'");
   addColumn("requests", "alternatives_json", "TEXT NOT NULL DEFAULT '[]'");
   // Where the technician's phone was (for drive times to supply houses).
+  // Drive times: where each branch is on the map, and the times worked out for each request.
+  addColumn("supply_houses", "map_address", "TEXT NOT NULL DEFAULT ''");
+  addColumn("supply_houses", "geo_query", "TEXT NOT NULL DEFAULT ''");
+  addColumn("supply_houses", "geo_lat", "REAL");
+  addColumn("supply_houses", "geo_lng", "REAL");
+  addColumn("supply_houses", "geo_label", "TEXT NOT NULL DEFAULT ''");
+  addColumn("requests", "drive_json", "TEXT NOT NULL DEFAULT ''");
   addColumn("people", "last_lat", "REAL");
   addColumn("people", "last_lng", "REAL");
   addColumn("people", "last_location_accuracy", "REAL");

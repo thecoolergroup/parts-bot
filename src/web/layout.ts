@@ -1,6 +1,7 @@
 import { requestCode } from "../db.js";
 import type { FoundItem } from "../browser/siteCheck.js";
 import { type PriceCheck, checkResult } from "../priceChecks.js";
+import { requestDriveTimes } from "../driveTimes.js";
 // Shared page frame, styles and the request view used by both the technician app and the office pages.
 
 import { html, raw } from "hono/html";
@@ -275,6 +276,14 @@ export function optionsBlock(req: PartsRequest, checks: PriceCheck[] = []): Body
   const findings = websiteFindings(checks);
   const cheapest = lowestPriceHouse(findings);
   const checking = [...findings.values()].some((f) => f.status === "queued" || f.status === "running");
+  const drive = requestDriveTimes(req);
+  const driveFor = (houseId: number) => drive?.houses[String(houseId)] ?? null;
+  const closest = drive
+    ? Object.entries(drive.houses)
+        .filter((e): e is [string, NonNullable<(typeof e)[1]>] => !!e[1])
+        .sort((a, b) => a[1].minutes - b[1].minutes)[0]?.[0]
+    : undefined;
+  const driveWaiting = !drive && req.tech_lat != null && config.driveTimes !== "off";
   return html`<div class="card">
     <h2>Where to get it</h2>
     ${options.length === 0 ? html`<p>Any supply house. No supplier matched this brand and part type.</p>` : ""}
@@ -286,6 +295,7 @@ export function optionsBlock(req: PartsRequest, checks: PriceCheck[] = []): Body
           <strong>${i === 0 ? "★ " : ""}${o.name}</strong>
           <span class="row" style="gap:4px">
             ${cheapest === o.house_id ? html`<span class="pill covered">Lowest price</span>` : ""}
+            ${closest === String(o.house_id) && options.length > 1 ? html`<span class="pill covered">Closest</span>` : ""}
             <span class="pill ${o.role === "warranty_claim" ? "covered" : o.role === "if_covered" ? "check" : "not_covered"}">${ROLE_WORDS[o.role]}</span>
           </span>
         </div>
@@ -309,11 +319,16 @@ export function optionsBlock(req: PartsRequest, checks: PriceCheck[] = []): Body
         <div class="facts">
           ${fact("Price", item ? (item.price !== null ? `$${item.price.toFixed(2)}` : item.price_text || null) : o.price === null ? null : `$${o.price.toFixed(2)}`)}
           ${fact("In stock", item ? (item.in_stock === null ? item.stock_text || null : item.in_stock ? "Yes" : "No") : o.in_stock === null ? null : o.in_stock ? "Yes" : "No")}
-          ${item?.stock_text && item.in_stock !== null ? fact("Stock", item.stock_text) : ""}
+          ${item?.stock_text && item.in_stock !== null && !/^\s*(in stock|out of stock|yes|no)\s*$/i.test(item.stock_text) ? fact("Stock", item.stock_text) : ""}
+          ${fact(driveFor(o.house_id) ? `Drive · ${driveFor(o.house_id)!.miles} mi` : "Drive", driveFor(o.house_id) ? `${driveFor(o.house_id)!.minutes} min` : null)}
         </div>
       </div>`;
     })}
     ${checking ? html`<p class="muted">Website checks take a minute or two each. This page updates by itself.</p>` : ""}
+    ${driveWaiting ? html`<p class="muted">Working out drive times…</p>` : ""}
+    ${drive?.error ? html`<p class="muted">Drive times didn't work this time: ${drive.error}</p>` : ""}
+    ${drive && !drive.error ? html`<p class="muted">Drive times from where the tech was when asking${drive.traffic ? ", with current traffic" : " (without traffic)"}.${Object.values(drive.houses).some((d) => !d) ? " A branch without a time isn't on the map yet: check its address on the supply house page." : ""}</p>` : ""}
+    ${req.tech_lat == null && options.length && config.driveTimes !== "off" ? html`<p class="muted">No drive times: the tech's phone didn't share its location.</p>` : ""}
     ${checks.length === 0 && options.length
       ? html`<p class="muted">Ranked by warranty, brand and part type. Add website addresses on the supply house pages to check live price and stock.</p>`
       : ""}
@@ -331,12 +346,13 @@ export function optionsBlock(req: PartsRequest, checks: PriceCheck[] = []): Body
 }
 
 export function updateSignature(req: PartsRequest, checks: PriceCheck[]): string {
-  return `${req.status}|${checks.map((c) => c.status).join(",")}`;
+  return `${req.status}|${checks.map((c) => c.status).join(",")}|${req.drive_json ? "drive" : ""}`;
 }
 
 /** Reloads the page when a website check finishes (or the request is decided). */
 export function liveUpdateScript(req: PartsRequest, checks: PriceCheck[]): Body {
-  const unfinished = checks.some((c) => c.status === "queued" || c.status === "running");
+  const unfinished =
+    checks.some((c) => c.status === "queued" || c.status === "running") || (!req.drive_json && req.tech_lat != null && config.driveTimes !== "off");
   if (req.status !== "pending" && !unfinished) return html``;
   const signature = updateSignature(req, checks);
   return html`<script>

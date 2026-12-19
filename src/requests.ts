@@ -16,6 +16,7 @@ import { requestCode,
 import type { PartAlternative, PartsSubmission } from "./agent.js";
 import type { Notifier } from "./notify.js";
 import { enqueueCheck } from "./priceChecks.js";
+import { computeRequestDriveTimes } from "./driveTimes.js";
 import { upsertUnit } from "./quickbooks/sync.js";
 import {
   type WarrantyResult,
@@ -292,6 +293,8 @@ export async function createRequest(
        AND p.last_location_at >= datetime('now', '-2 hours')`,
   ).run(req0.id);
   const req = getRequest(db, req0.id)!;
+  // Drive times from there to each suggested branch (in the background; the page updates when ready).
+  if (req.tech_lat != null) void computeRequestDriveTimes(db, req.id).catch((err) => console.error("Drive times failed:", (err as Error).message));
   // Check each suggested supplier's website for price and stock (runs in the background).
   for (const o of options) {
     if (!getSupplyHouse(db, o.house_id)?.website_url) continue;

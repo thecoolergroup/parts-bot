@@ -1,3 +1,5 @@
+import { config } from "../config.js";
+import { locateHouse } from "../driveTimes.js";
 import { houseTestCard, lastSuccessLine, websiteChecksCard } from "./checks.js";
 import { checksForRequest, lastSuccessfulCheck } from "../priceChecks.js";
 // Office pages: approve requests, search QuickBooks records, and settings (people, supply houses, QuickBooks, mailbox).
@@ -427,6 +429,12 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
               <p><label>Name<br /><input type="text" name="name" value="${house.name}" required /></label></p>
               <p><label>Branch we use<br /><input type="text" name="branch" value="${house.branch}" placeholder="e.g. Dania Beach - #468 - 3224 SW 30th Ave." /></label><br />
                 <span class="muted">Shown to technicians with a map link, so they know which location to go to.</span></p>
+              <p><label>Street address for drive times (optional)<br /><input type="text" name="map_address" value="${house.map_address}" placeholder="e.g. 3224 SW 30th Ave, Dania Beach, FL 33312" /></label><br />
+                <span class="muted">${house.geo_lat !== null
+                  ? html`📍 On the map as: <a href="https://www.google.com/maps/search/?api=1&query=${house.geo_lat},${house.geo_lng}" target="_blank" rel="noopener">${house.geo_label || "this spot"}</a>. If that's the wrong place, enter the street address here.`
+                  : house.geo_query
+                    ? html`<strong>Not found on the map</strong> from "${house.geo_query}". Enter the street address, city and ZIP here.`
+                    : "Drive times use the branch above. Enter the street address here if the branch text isn't one."}</span></p>
               <p><label>Phone (counter)<br /><input type="tel" name="phone" value="${house.phone}" /></label></p>
               <p><label>${checkbox("confirm_by_call", house.confirm_by_call)} <strong>Call to confirm stock</strong> before sending a technician</label><br />
                 <span class="muted">Technicians are told to call ahead. When automatic calling is added, the bot will call this house to confirm stock.</span></p>
@@ -479,12 +487,13 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
       sort_order: Number(form.sort_order ?? 100) || 100,
       website_url: website,
       branch: String(form.branch ?? "").trim(),
+      map_address: String(form.map_address ?? "").trim(),
       login_steps: String(form.login_steps ?? "").trim().slice(0, 2000),
       confirm_by_call: form.confirm_by_call ? 1 : 0,
     };
     db.prepare(
       `UPDATE supply_houses SET name = @name, phone = @phone, warranty_brands = @warranty_brands, carries_brands = @carries_brands,
-         specialties = @specialties, sort_order = @sort_order, website_url = @website_url, branch = @branch,
+         specialties = @specialties, sort_order = @sort_order, website_url = @website_url, branch = @branch, map_address = @map_address,
          login_steps = @login_steps, confirm_by_call = @confirm_by_call WHERE id = @id`,
     ).run(values);
     audit(db, admin.name, "supply_house_updated", JSON.stringify(values));
@@ -492,6 +501,13 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
     const username = String(form.login_username ?? "").trim();
     const password = String(form.login_password ?? "");
     let msg = `Saved ${values.name}.`;
+    if ((values.branch || values.map_address) && config.driveTimes !== "off") {
+      try {
+        msg += (await locateHouse(db, id)) ? " Branch found on the map." : " The branch address wasn't found on the map; check it below.";
+      } catch (err) {
+        msg += ` Couldn't reach the map service to find the branch (${(err as Error).message}). It will try again on the next request.`;
+      }
+    }
     if (form.clear_login) {
       clearLogin(db, id);
       audit(db, admin.name, "supply_house_login_removed", values.name);

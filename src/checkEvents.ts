@@ -7,12 +7,14 @@ import type { Notifier } from "./notify.js";
 import { type PriceCheck, checkResult, checksForRequest, checksInBatch, enqueueAll, pruneCheckShots } from "./priceChecks.js";
 import { addStatusMessage } from "./requests.js";
 import { todayIn } from "./warranty.js";
+import { type DriveTimes, requestDriveTimes } from "./driveTimes.js";
 
 const finished = (c: PriceCheck) => c.status === "done" || c.status === "failed";
 
-export function priceSummary(db: DB, checks: PriceCheck[]): string[] {
+export function priceSummary(db: DB, checks: PriceCheck[], drive: DriveTimes | null = null): string[] {
   return checks.map((c) => {
-    const name = getSupplyHouse(db, c.house_id)?.name ?? "Supply house";
+    const time = drive?.houses[String(c.house_id)];
+    const name = `${getSupplyHouse(db, c.house_id)?.name ?? "Supply house"}${time ? ` (${time.minutes} min away)` : ""}`;
     if (c.status === "failed") return `${name}: couldn't check (${c.error || "unknown problem"})`;
     const result = checkResult(c);
     const item = result && result.best !== null ? result.items[result.best] : undefined;
@@ -34,7 +36,7 @@ export async function afterCheck(ctx: { db: DB; notifier: Notifier }, check: Pri
     if (!all.every(finished)) return;
     const req = getRequest(db, check.request_id);
     if (!req || req.status === "cancelled") return;
-    addStatusMessage(db, req, `Website prices for #${requestCode(req.id)}: ${priceSummary(db, all).join(" · ")}`);
+    addStatusMessage(db, req, `Website prices for #${requestCode(req.id)}: ${priceSummary(db, all, requestDriveTimes(req)).join(" · ")}`);
     return;
   }
   if (check.kind === "daily" && check.batch) {

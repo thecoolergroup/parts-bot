@@ -109,3 +109,17 @@ price and the stock at your branch. Results appear on the request page and in th
   "Checkout". Page text is treated as data, not instructions.
 - **Sign-in codes:** emailed codes are read from the verification mailbox. Texted codes and
   CAPTCHAs can't be handled; the check reports that.
+
+## Drive times
+
+Each request shows how long it takes to drive from where the tech's phone was to each suggested
+branch, and tags the closest one.
+
+- The tech's phone shares its location when they send a chat message (they tap Allow once).
+- Each branch is found on the map from its **Branch** text, or from **Street address for drive
+  times** on the supply house page if you fill it in. Saving the page shows where it was found.
+- Without a key, the free OpenStreetMap services are used (Nominatim for addresses, the OSRM
+  demo server for driving). They have no live traffic and no uptime promise, and ask for light use.
+- For live traffic, create a Google Maps Platform key with the **Geocoding API** and **Routes API**
+  turned on, and set `GOOGLE_MAPS_API_KEY` in Render. Google charges per lookup above its free
+  allowance.

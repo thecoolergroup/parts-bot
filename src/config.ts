@@ -31,6 +31,11 @@ export const config = {
 
   deepgramApiKey: env("DEEPGRAM_API_KEY"),
 
+  // Drive times from the tech to each supply house. With a Google Maps key: Google, with live traffic.
+  // Without: OpenStreetMap's free public services (no traffic). "off" turns drive times off.
+  googleMapsApiKey: env("GOOGLE_MAPS_API_KEY"),
+  driveTimes: env("DRIVE_TIMES", env("GOOGLE_MAPS_API_KEY") ? "google" : "osm") as "google" | "osm" | "off",
+
   // 32-byte key (64 hex characters) that encrypts stored website logins and mailbox passwords.
   credentialsKey: env("CREDENTIALS_KEY"),
 
