@@ -11,7 +11,7 @@ import { appName, config } from "../config.js";
 import { MEDIA_TYPES, mediaPath } from "../media.js";
 import { removeSubscription, saveSubscription, vapidKeys } from "../push.js";
 import { type AdminDeps, registerAdmin } from "./admin.js";
-import { SESSION_COOKIE, SESSION_DAYS, endSession, sessionPerson, signinLinkPerson, useSigninLink } from "./auth.js";
+import { SESSION_COOKIE, SESSION_DAYS, endSession, renewSession, sessionPerson, signinLinkPerson, useSigninLink } from "./auth.js";
 import { page } from "./layout.js";
 import { type AppEnv, registerTech } from "./tech.js";
 
@@ -178,6 +178,10 @@ export function createApp(deps: AppDeps) {
       );
     }
     c.set("person", person);
+    const token = getCookie(c, SESSION_COOKIE)!;
+    if (renewSession(db, token)) {
+      setCookie(c, SESSION_COOKIE, token, { httpOnly: true, secure: secureCookies, sameSite: "Lax", path: "/", maxAge: SESSION_DAYS * 86400 });
+    }
     await next();
   });
   for (const prefix of ["/", "/app", "/app/*", "/admin", "/admin/*", "/media/*", "/push/*"]) app.use(prefix, requireSignIn);

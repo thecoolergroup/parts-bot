@@ -193,6 +193,26 @@ describe("web app", () => {
     expect((await app.request(link)).status).toBe(410);
   });
 
+  it("keeps people signed in while they use the app", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    const as = await signedIn(app, db, mike.id);
+    // Fresh sign-ins aren't touched on every page view.
+    expect((await as("/app")).headers.get("set-cookie")).toBeNull();
+
+    // Ten days before it would end, using the app pushes it back to a full year.
+    const soon = Date.now() + 10 * 86_400_000;
+    db.prepare("UPDATE sessions SET expires_at = ?").run(soon);
+    const res = await as("/app");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toMatch(/pb_session=.*Max-Age=31536000/i);
+    const { expires_at } = db.prepare("SELECT expires_at FROM sessions").get() as { expires_at: number };
+    expect(expires_at).toBeGreaterThan(Date.now() + 364 * 86_400_000);
+
+    // An ended sign-in stays ended.
+    db.prepare("UPDATE sessions SET expires_at = ?").run(Date.now() - 1000);
+    expect((await as("/app")).status).toBe(401);
+  });
+
   it("technician chats through the app, follows progress, and sees the approval", async () => {
     const recordId = String((db.prepare("SELECT id FROM coverage").get() as { id: number }).id);
     const { createMessage } = scripted([[text("Which unit? Send the data plate.")], [toolUse("t1", "submit_parts_request", submission(recordId))]]);

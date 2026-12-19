@@ -61,6 +61,24 @@ export function sessionPerson(db: DB, token: string | undefined): Person | undef
   return person?.active ? person : undefined;
 }
 
+const RENEW_AFTER_MS = 7 * 86_400_000;
+
+/**
+ * Keep people signed in while they use the app: once a session is a week old, push its end date
+ * back to a full year from now. Returns true when the browser's cookie should be renewed too.
+ */
+export function renewSession(db: DB, token: string, now = Date.now()): boolean {
+  const fullEnd = now + SESSION_DAYS * 86_400_000;
+  return (
+    db.prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ? AND expires_at > ? AND expires_at < ?").run(
+      fullEnd,
+      hash(token),
+      now,
+      fullEnd - RENEW_AFTER_MS,
+    ).changes > 0
+  );
+}
+
 export function endSession(db: DB, token: string | undefined): void {
   if (token) db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hash(token));
 }
