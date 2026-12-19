@@ -7,7 +7,6 @@ export default defineConfig({
       PUBLIC_BASE_URL: "https://parts.example.com",
       SESSION_SECRET: "test-secret",
       TIMEZONE: "America/New_York",
-      TWILIO_VALIDATE_SIGNATURE: "false",
       DEEPGRAM_API_KEY: "",
       CREDENTIALS_KEY: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
     },

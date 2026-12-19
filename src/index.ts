@@ -1,11 +1,12 @@
 import { serve } from "@hono/node-server";
-import { config, smsEnabled } from "./config.js";
+import { config } from "./config.js";
 import { type DB, audit, getSetting, normalizePhone, openDb, setSetting } from "./db.js";
 import { QboClient, loadTokens, qboConfigured } from "./quickbooks/client.js";
 import { syncQuickBooks } from "./quickbooks/sync.js";
 import { sendReminders } from "./requests.js";
-import { createMessenger, type Messenger } from "./sms.js";
+import { type Notifier, pushNotifier } from "./notify.js";
 import { todayIn } from "./warranty.js";
+import { createSigninLink } from "./web/auth.js";
 import { createApp } from "./web/app.js";
 
 function bootstrapAdmin(db: DB): void {
@@ -24,18 +25,27 @@ function bootstrapAdmin(db: DB): void {
   console.log(`Created first admin ${config.bootstrapAdminName} (${phone}).`);
 }
 
+/** Until any admin has signed in, print a sign-in link for the first admin so someone can get in. */
+function printFirstSigninLink(db: DB): void {
+  const signedIn = db.prepare("SELECT COUNT(*) AS n FROM sessions s JOIN people p ON p.id = s.person_id WHERE p.is_admin = 1 AND p.active = 1").get() as { n: number };
+  if (signedIn.n > 0) return;
+  const admin = db.prepare("SELECT id, name FROM people WHERE is_admin = 1 AND active = 1 ORDER BY id LIMIT 1").get() as { id: number; name: string } | undefined;
+  if (!admin) return;
+  console.log(`\nNo admin has signed in yet. Sign-in link for ${admin.name} (works once, for 7 days):\n  ${createSigninLink(db, admin.id, null)}\n`);
+}
+
 function localHour(now: Date): number {
   return Number(new Intl.DateTimeFormat("en-US", { timeZone: config.timezone, hour: "numeric", hourCycle: "h23" }).format(now));
 }
 
 /** Runs every minute: approval reminders, and the nightly QuickBooks read. */
-function startScheduler(db: DB, messenger: Messenger): void {
+function startScheduler(db: DB, notifier: Notifier): void {
   let running = false;
   setInterval(async () => {
     if (running) return;
     running = true;
     try {
-      await sendReminders({ db, messenger });
+      await sendReminders({ db, notifier });
       const now = new Date();
       const today = todayIn(config.timezone, now);
       if (qboConfigured() && loadTokens(db) && localHour(now) === config.quickbooks.syncHour && getSetting(db, "qbo_nightly_date") !== today) {
@@ -53,12 +63,12 @@ function startScheduler(db: DB, messenger: Messenger): void {
 
 const db = openDb(config.databasePath);
 bootstrapAdmin(db);
-const messenger = createMessenger(db);
-const app = createApp({ db, messenger });
-startScheduler(db, messenger);
+printFirstSigninLink(db);
+const notifier = pushNotifier(db);
+const app = createApp({ db, notifier });
+startScheduler(db, notifier);
 
 serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(`Parts bot listening on port ${info.port}`);
-  if (!smsEnabled()) console.log("Twilio is not configured: texts will be printed here instead of sent.");
   if (!process.env.ANTHROPIC_API_KEY) console.log("ANTHROPIC_API_KEY is not set: the bot can't answer technicians yet.");
 });

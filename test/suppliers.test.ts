@@ -2,38 +2,21 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { type DB, type Person, getSupplyHouse, openDb } from "../src/db.js";
 import { buildRecommendation } from "../src/requests.js";
 import { decrypt, encrypt } from "../src/secrets.js";
-import type { Messenger } from "../src/sms.js";
 import { getLogin } from "../src/supplyLogins.js";
 import { checkMailbox, extractCode, recordCode, saveGmailMailbox, loadMailbox, waitForCode } from "../src/verification.js";
-import { evaluateWarranty, listHouses } from "./helpers.js";
+import { evaluateWarranty, form, listHouses, recordingNotifier, signedIn } from "./helpers.js";
 import { createApp } from "../src/web/app.js";
-import { verifyLoginCode } from "../src/web/auth.js";
 
 let db: DB;
-let sent: Array<{ to: string; body: string }>;
-let messenger: Messenger;
 const DAN = "+19545550100";
-const form = (data: Record<string, string>) => ({
-  method: "POST",
-  body: new URLSearchParams(data),
-  headers: { "Content-Type": "application/x-www-form-urlencoded" } as Record<string, string>,
-});
 
 async function loggedIn() {
-  const app = createApp({ db, messenger, testMailboxFn: async () => "partsbot@gmail.com" });
-  await app.request("/login", form({ phone: DAN }));
-  const code = /code is (\d{6})/.exec(sent.at(-1)!.body)![1];
-  const token = verifyLoginCode(db, DAN, code)!;
-  const cookie = `pb_session=${token}`;
-  const req = (path: string, init: RequestInit = {}) =>
-    app.request(path, { ...init, headers: { ...((init.headers as Record<string, string>) ?? {}), cookie } });
-  return req;
+  const app = createApp({ db, notifier: recordingNotifier().notifier, testMailboxFn: async () => "partsbot@gmail.com" });
+  return signedIn(app, db, 1);
 }
 
 beforeEach(() => {
   db = openDb(":memory:");
-  sent = [];
-  messenger = { send: async (to, body) => void sent.push({ to, body }) };
   db.prepare("INSERT INTO people (name, phone, is_admin, is_approver) VALUES ('Dan', ?, 1, 1)").run(DAN);
 });
 
@@ -89,7 +72,7 @@ describe("supply house settings", () => {
     const w = evaluateWarranty(db, { brand: "Trane", serial: "" });
     const text = buildRecommendation(
       db,
-      { customer_record_id: "", job_label: "", equipment_brand: "Trane", equipment_model: "", equipment_serial: "", equipment_type: "condenser", part_description: "cap", part_number: "", part_category: "capacitor", quantity: 1, urgency: "today", notes_for_office: "" },
+      { customer_record_id: "", job_label: "", equipment_brand: "Trane", equipment_model: "", equipment_serial: "", equipment_type: "condenser", part_description: "cap", part_number: "", part_category: "capacitor", quantity: 1, urgency: "today", notes_for_office: "", alternatives: [] },
       w,
     );
     expect(text).toContain("Johnstone Supply (call to confirm stock: 954-555-0199)");
@@ -148,7 +131,7 @@ describe("sign-in codes", () => {
 
   it("waits for a code that arrives after login was started", async () => {
     const since = new Date(Date.now() - 1000);
-    setTimeout(() => recordCode(db, "sms", "22395", "", "777888"), 30);
+    setTimeout(() => recordCode(db, "email", "noreply@johnstonesupply.com", "Sign in", "777888"), 30);
     expect(await waitForCode(db, { since, timeoutMs: 2000, pollMs: 20 })).toBe("777888");
     expect(await waitForCode(db, { since: new Date(Date.now() + 5000), timeoutMs: 50, pollMs: 20 })).toBe("");
   });

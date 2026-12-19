@@ -1,24 +1,20 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { CreateMessage } from "../src/agent.js";
-import { type DB, openDb } from "../src/db.js";
-import { handleInbound } from "../src/inbound.js";
+import { sendChatMessage } from "../src/chat.js";
+import { type DB, type Person, getPerson, openDb } from "../src/db.js";
+import { saveMedia } from "../src/media.js";
 import { upsertCoverage } from "../src/quickbooks/sync.js";
-import { approvalToken, sendReminders, verifyApprovalToken } from "../src/requests.js";
-import { saveMedia, type Messenger } from "../src/sms.js";
+import { requestOptions, sendReminders } from "../src/requests.js";
 import { createApp } from "../src/web/app.js";
-
-const TECH = "+19545550101";
-const DAN = "+19545550100";
-const SAM = "+19545550102";
+import { createSigninLink } from "../src/web/auth.js";
+import { form, recordingNotifier, signedIn } from "./helpers.js";
 
 let db: DB;
-let sent: Array<{ to: string; body: string }>;
-let messenger: Messenger;
-
-function textsTo(phone: string): string[] {
-  return sent.filter((m) => m.to === phone).map((m) => m.body);
-}
+let notes: ReturnType<typeof recordingNotifier>;
+let mike: Person;
+let dan: Person;
+let sam: Person;
 
 /** Plays back canned Claude responses in order and records what was sent. */
 function scripted(responses: Array<Anthropic.Beta.BetaContentBlock[]>) {
@@ -49,17 +45,19 @@ const submission = (recordId: string) => ({
   quantity: 1,
   urgency: "today",
   notes_for_office: "",
+  alternatives: [{ kind: "universal", description: "Titan Pro universal 45/5 440V", part_number: "TRCFD455" }],
 });
+
+const statusTexts = () => (db.prepare("SELECT text FROM chat_messages WHERE role = 'status' ORDER BY id").all() as Array<{ text: string }>).map((r) => r.text);
 
 beforeEach(() => {
   db = openDb(":memory:");
-  sent = [];
-  messenger = { send: async (to, body) => void sent.push({ to, body }) };
-  db.prepare("INSERT INTO people (name, phone, is_tech) VALUES ('Mike', ?, 1)").run(TECH);
-  db.prepare("INSERT INTO people (name, phone, is_admin, is_approver) VALUES ('Dan', ?, 1, 1)").run(DAN);
-  db.prepare("INSERT INTO people (name, phone, is_admin, is_approver) VALUES ('Sam', ?, 1, 0)").run(SAM);
-  const today = new Date();
-  const installDate = new Date(today.getTime() - 60 * 86_400_000).toISOString().slice(0, 10);
+  notes = recordingNotifier();
+  db.prepare("INSERT INTO people (name, phone, is_tech) VALUES ('Mike', '+19545550101', 1)").run();
+  db.prepare("INSERT INTO people (name, phone, is_admin, is_approver) VALUES ('Dan', '+19545550100', 1, 1)").run();
+  db.prepare("INSERT INTO people (name, phone, is_admin, is_approver) VALUES ('Sam', '+19545550102', 1, 0)").run();
+  [mike, dan, sam] = [1, 2, 3].map((id) => getPerson(db, id)!);
+  const installDate = new Date(Date.now() - 60 * 86_400_000).toISOString().slice(0, 10);
   upsertCoverage(db, {
     qb_txn_id: "20520", qb_txn_type: "Invoice", doc_number: "67522", kind: "system", line_no: 0, customer_qb_id: "4925",
     customer_name: "Sample, Pat", address: "1 Palm Ave, Plantation, FL 33317", install_date: installDate, brand: "Trane",
@@ -68,8 +66,8 @@ beforeEach(() => {
   });
 });
 
-describe("technician request with approval", () => {
-  it("looks up the job, submits, and sends it to the approvers who are on", async () => {
+describe("technician chat with approval", () => {
+  it("looks up the job, submits, compares suppliers, and notifies only the approvers who are on", async () => {
     const recordId = String((db.prepare("SELECT id FROM coverage").get() as { id: number }).id);
     const { createMessage, calls } = scripted([
       [toolUse("t1", "find_job_records", { query: "Sample Palm" })],
@@ -77,7 +75,7 @@ describe("technician request with approval", () => {
     ]);
     const photo = saveMedia(Buffer.from([0xff, 0xd8, 0xff]), "image/jpeg");
 
-    await handleInbound({ db, messenger, createMessage }, { from: TECH, body: "Need a 45/5 cap at the Sample job on Palm", media: [photo] });
+    const result = await sendChatMessage({ db, notifier: notes.notifier, createMessage }, mike, { text: "Need a 45/5 cap at the Sample job on Palm", media: [photo] });
 
     // The photo reached Claude and the lookup result came back to it.
     const firstUser = calls[0].messages[0].content as Anthropic.Beta.BetaContentBlockParam[];
@@ -85,162 +83,228 @@ describe("technician request with approval", () => {
     const toolResult = (calls[1].messages.at(-1)!.content as Anthropic.Beta.BetaToolResultBlockParam[])[0];
     expect(String(toolResult.content)).toContain("Sample, Pat");
 
-    const req = db.prepare("SELECT * FROM requests").get() as { id: number; status: string };
+    // The chat shows what Mike sent and the status line, with a link to the request.
+    expect(result.requestId).toBe(1);
+    expect(result.messages.map((m) => m.role)).toEqual(["tech", "status"]);
+    expect(result.messages[1].text).toContain("sent to the office for approval");
+    expect(result.messages[1].request_id).toBe(1);
+
+    const req = db.prepare("SELECT * FROM requests").get() as { id: number; status: string; warranty_json: string; alternatives_json: string; options_json: string };
     expect(req.status).toBe("pending");
-    expect(textsTo(TECH)[0]).toContain("sent to the office for approval");
-    expect(textsTo(TECH)[0]).toContain("Parts: COVERED");
-    expect(textsTo(TECH)[0]).toContain("Labor: COVERED");
-    expect(textsTo(TECH)[0]).toContain("Trane Supply");
-    expect(textsTo(DAN)[0]).toContain(`Reply YES ${req.id}`);
-    expect(textsTo(SAM)).toHaveLength(0); // Sam's approver toggle is off
+    const w = JSON.parse(req.warranty_json);
+    expect([w.parts.status, w.labor.status]).toEqual(["covered", "covered"]);
+    const options = requestOptions(req as never);
+    expect(options[0]).toMatchObject({ name: "Trane Supply", role: "warranty_claim", price: null });
+    expect(JSON.parse(req.alternatives_json)[0].part_number).toBe("TRCFD455");
+
+    // Dan gets a notification that opens the request; Sam's approver toggle is off.
+    expect(notes.to("Dan")).toEqual([expect.objectContaining({ url: "/admin/requests/1", body: expect.stringContaining("Mike") })]);
+    expect(notes.to("Sam")).toHaveLength(0);
 
     // The serial number is remembered and linked to the install.
     const unit = db.prepare("SELECT * FROM units WHERE serial = '1430356R2F'").get() as { coverage_id: number };
     expect(unit.coverage_id).toBe(Number(recordId));
-
-    // Dan approves by text.
-    await handleInbound({ db, messenger }, { from: DAN, body: `yes ${req.id} grab two`, media: [] });
-    expect((db.prepare("SELECT status, decision_note FROM requests").get() as { status: string; decision_note: string })).toEqual({ status: "approved", decision_note: "grab two" });
-    expect(textsTo(TECH).at(-1)).toContain("APPROVED by Dan");
-    expect(textsTo(TECH).at(-1)).toContain("grab two");
-
-    // A second answer doesn't change it.
-    await handleInbound({ db, messenger }, { from: DAN, body: `no ${req.id}`, media: [] });
-    expect(textsTo(DAN).at(-1)).toContain("already handled");
   });
 
   it("asks a follow-up question and keeps the conversation going", async () => {
     const first = scripted([[text("Which job is this for, and can you send a photo of the data plate?")]]);
-    await handleInbound({ db, messenger, createMessage: first.createMessage }, { from: TECH, body: "need a contactor", media: [] });
-    expect(textsTo(TECH)[0]).toContain("Which job");
+    const r1 = await sendChatMessage({ db, notifier: notes.notifier, createMessage: first.createMessage }, mike, { text: "need a contactor", media: [] });
+    expect(r1.messages.at(-1)!.text).toContain("Which job");
 
     const second = scripted([[toolUse("t2", "submit_parts_request", { ...submission(""), part_description: "2-pole 30A contactor 24V coil", part_category: "contactor" })]]);
-    await handleInbound({ db, messenger, createMessage: second.createMessage }, { from: TECH, body: "the Sample job", media: [] });
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage: second.createMessage }, mike, { text: "the Sample job", media: [] });
     // The earlier exchange was sent again with the new message.
     expect(second.calls[0].messages).toHaveLength(3);
     expect(db.prepare("SELECT COUNT(*) AS n FROM requests").get()).toEqual({ n: 1 });
+
+    // The next message after a submitted request starts a fresh conversation.
+    const third = scripted([[text("Sure, what part?")]]);
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage: third.createMessage }, mike, { text: "another one", media: [] });
+    expect(third.calls[0].messages).toHaveLength(1);
+  });
+
+  it("tells technicians how to dictate when voice notes aren't set up", async () => {
+    const audio = saveMedia(Buffer.from("fake"), "audio/webm");
+    const { createMessage, calls } = scripted([]);
+    const r = await sendChatMessage({ db, notifier: notes.notifier, createMessage }, mike, { text: "", media: [audio] });
+    expect(r.messages.at(-1)!.text).toContain("microphone on your keyboard");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("passes voice note transcripts to Claude and shows what was heard", async () => {
+    const audio = saveMedia(Buffer.from("fake"), "audio/webm");
+    const { createMessage, calls } = scripted([[text("Got it. Which job?")]]);
+    const r = await sendChatMessage(
+      { db, notifier: notes.notifier, createMessage, transcribeFn: async () => "need a forty five five cap" },
+      mike,
+      { text: "", media: [audio] },
+    );
+    const content = calls[0].messages[0].content as Anthropic.Beta.BetaTextBlockParam[];
+    expect(content[0].text).toBe("[Voice note]: need a forty five five cap");
+    expect(r.messages[0].text).toContain("need a forty five five cap");
   });
 });
 
-describe("approval toggles", () => {
+describe("approval toggles and reminders", () => {
   it("with every approver off, the technician gets the recommendation directly", async () => {
     db.prepare("UPDATE people SET is_approver = 0").run();
     const { createMessage } = scripted([[toolUse("t1", "submit_parts_request", { ...submission(""), equipment_serial: "W101415064", equipment_brand: "Rheem" })]]);
-    await handleInbound({ db, messenger, createMessage }, { from: TECH, body: "cap for the Jones job", media: [] });
-    const req = db.prepare("SELECT status FROM requests").get() as { status: string };
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage }, mike, { text: "cap for the Jones job", media: [] });
+    const req = db.prepare("SELECT status, warranty_json FROM requests").get() as { status: string; warranty_json: string };
     expect(req.status).toBe("direct");
-    expect(textsTo(TECH)[0]).toContain("Parts: NOT COVERED");
-    expect(textsTo(TECH)[0]).toContain("Buy from:");
-    expect(textsTo(DAN)).toHaveLength(0);
+    expect(JSON.parse(req.warranty_json).parts.status).toBe("not_covered");
+    expect(statusTexts()[0]).toContain("No approval needed");
+    expect(statusTexts()[0]).toContain("Buy from:");
+    expect(notes.sent).toHaveLength(0);
   });
 
   it("reminds approvers who haven't answered", async () => {
     const { createMessage } = scripted([[toolUse("t1", "submit_parts_request", submission(""))]]);
-    await handleInbound({ db, messenger, createMessage }, { from: TECH, body: "cap", media: [] });
-    sent = [];
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage }, mike, { text: "cap", media: [] });
+    notes.sent.length = 0;
     const later = new Date(Date.now() + 16 * 60_000);
-    expect(await sendReminders({ db, messenger, now: later })).toBe(1);
-    expect(textsTo(DAN)[0]).toContain("REMINDER");
-    expect(textsTo(TECH)[0]).toContain("still waiting");
-    expect(await sendReminders({ db, messenger, now: later })).toBe(0); // not again right away
+    expect(await sendReminders({ db, notifier: notes.notifier, now: later })).toBe(1);
+    expect(notes.to("Dan")[0].title).toContain("Reminder");
+    expect(statusTexts().at(-1)).toContain("Still waiting");
+    expect(await sendReminders({ db, notifier: notes.notifier, now: later })).toBe(0); // not again right away
   });
 });
 
-describe("other texts", () => {
-  it("never replies to numbers that aren't on the list", async () => {
-    const { createMessage, calls } = scripted([]);
-    await handleInbound({ db, messenger, createMessage }, { from: "+13055559999", body: "Need a capacitor", media: [] });
-    expect(sent).toHaveLength(0);
-    expect(calls).toHaveLength(0);
-  });
-
-  it("stops replying to someone who is switched off", async () => {
-    db.prepare("UPDATE people SET active = 0 WHERE phone = ?").run(TECH);
-    await handleInbound({ db, messenger }, { from: TECH, body: "hello", media: [] });
-    expect(sent).toHaveLength(0);
-  });
-
-  it("keeps sign-in codes texted to the bot's number without replying", async () => {
-    await handleInbound({ db, messenger }, { from: "22395", body: "Your Johnstone Supply verification code is 482913. It expires in 10 minutes.", media: [] });
-    expect(sent).toHaveLength(0);
-    expect(db.prepare("SELECT source, sender, code FROM verification_codes").get()).toEqual({ source: "sms", sender: "22395", code: "482913" });
-  });
-
-  it("only admins can approve", async () => {
-    await handleInbound({ db, messenger }, { from: TECH, body: "yes 1", media: [] }).catch(() => undefined);
-    expect(db.prepare("SELECT COUNT(*) AS n FROM requests WHERE status = 'approved'").get()).toEqual({ n: 0 });
-  });
-
-  it("tells technicians how to dictate when voice notes aren't set up", async () => {
-    const audio = saveMedia(Buffer.from("fake"), "audio/amr");
-    const { createMessage } = scripted([]);
-    await handleInbound({ db, messenger, createMessage }, { from: TECH, body: "", media: [audio] });
-    expect(textsTo(TECH)[0]).toContain("microphone on your keyboard");
-  });
-
-  it("passes voice note transcripts to Claude", async () => {
-    const audio = saveMedia(Buffer.from("fake"), "audio/amr");
-    const { createMessage, calls } = scripted([[text("Got it. Which job?")]]);
-    await handleInbound(
-      { db, messenger, createMessage, transcribeFn: async () => "need a forty five five cap" },
-      { from: TECH, body: "", media: [audio] },
-    );
-    const content = calls[0].messages[0].content as Anthropic.Beta.BetaTextBlockParam[];
-    expect(content[0].text).toBe("[Voice note]: need a forty five five cap");
-  });
-});
-
-describe("approval links", () => {
-  it("signs links per request and admin", () => {
-    const token = approvalToken(5, 2);
-    expect(verifyApprovalToken(5, token)).toBe(2);
-    expect(verifyApprovalToken(6, token)).toBeNull();
-    expect(verifyApprovalToken(5, token.replace(/.$/, "x"))).toBeNull();
-  });
-
-  it("lets an approver approve from the link without logging in", async () => {
+describe("web app", () => {
+  async function submitOne(app: ReturnType<typeof createApp>) {
+    void app;
     const { createMessage } = scripted([[toolUse("t1", "submit_parts_request", submission(""))]]);
-    await handleInbound({ db, messenger, createMessage }, { from: TECH, body: "cap", media: [] });
-    const dan = db.prepare("SELECT id FROM people WHERE phone = ?").get(DAN) as { id: number };
-    const app = createApp({ db, messenger });
-    const token = approvalToken(1, dan.id);
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage }, mike, { text: "cap", media: [] });
+  }
 
-    const pageRes = await app.request(`/r/1?t=${token}`);
-    expect(pageRes.status).toBe(200);
-    expect(await pageRes.text()).toContain("45/5 MFD");
+  it("signs in with a one-time link; the link preview doesn't use it up", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    const link = new URL(createSigninLink(db, mike.id, dan.id)).pathname;
 
-    const post = await app.request(`/r/1?t=${token}`, {
-      method: "POST",
-      body: new URLSearchParams({ decision: "denied", note: "use stock from the truck" }),
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    });
-    expect(post.status).toBe(302);
-    expect(textsTo(TECH).at(-1)).toContain("NOT APPROVED by Dan");
-
-    expect((await app.request("/r/1?t=bad.token.here")).status).toBe(403);
-    expect((await app.request("/admin/settings")).headers.get("location")).toBe("/login");
+    expect((await app.request("/app")).status).toBe(401);
+    const preview = await app.request(link);
+    expect(await preview.text()).toContain("Hi Mike");
+    const used = await app.request(link, { method: "POST" });
+    expect(used.status).toBe(302);
+    expect(used.headers.get("location")).toBe("/app");
+    expect(used.headers.get("set-cookie")).toMatch(/pb_session=.*HttpOnly.*SameSite=Lax/i);
+    // Only once.
+    expect((await app.request(link, { method: "POST" })).headers.get("set-cookie")).toBeNull();
+    expect((await app.request(link)).status).toBe(410);
   });
 
-  it("admin login by texted code, then toggles an approver", async () => {
-    const app = createApp({ db, messenger });
-    await app.request("/login", { method: "POST", body: new URLSearchParams({ phone: "(954) 555-0100" }), headers: { "Content-Type": "application/x-www-form-urlencoded" } });
-    const code = /code is (\d{6})/.exec(textsTo(DAN)[0])![1];
-    const login = await app.request("/login/verify", { method: "POST", body: new URLSearchParams({ phone: DAN, code }), headers: { "Content-Type": "application/x-www-form-urlencoded" } });
-    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+  it("technician chats through the app, follows progress, and sees the approval", async () => {
+    const recordId = String((db.prepare("SELECT id FROM coverage").get() as { id: number }).id);
+    const { createMessage } = scripted([[text("Which unit? Send the data plate.")], [toolUse("t1", "submit_parts_request", submission(recordId))]]);
+    const app = createApp({ db, notifier: notes.notifier, createMessage });
+    const asMike = await signedIn(app, db, mike.id);
 
-    const settings = await app.request("/admin/settings", { headers: { cookie } });
-    expect(await settings.text()).toContain("1 approver on");
+    const send = (fd: FormData) => asMike("/app/chat/send", { method: "POST", body: fd });
+    const fd1 = new FormData();
+    fd1.append("text", "need a cap at Sample");
+    const r1 = await (await send(fd1)).json();
+    expect(r1.messages.map((m: { role: string }) => m.role)).toEqual(["tech", "bot"]);
 
-    const sam = db.prepare("SELECT id FROM people WHERE phone = ?").get(SAM) as { id: number };
-    await app.request(`/admin/people/${sam.id}`, {
-      method: "POST",
-      body: new URLSearchParams({ name: "Sam", is_admin: "1", is_approver: "1", active: "1" }),
-      headers: { "Content-Type": "application/x-www-form-urlencoded", cookie },
-    });
-    expect((db.prepare("SELECT is_approver FROM people WHERE id = ?").get(sam.id) as { is_approver: number }).is_approver).toBe(1);
+    const fd2 = new FormData();
+    fd2.append("text", "here");
+    fd2.append("files", new File([new Uint8Array([0xff, 0xd8, 0xff])], "photo.jpg", { type: "image/jpeg" }));
+    const r2 = await (await send(fd2)).json();
+    expect(r2.requestId).toBe(1);
+    expect(r2.messages[0].photos[0]).toMatch(/^\/media\/.+\.jpg$/);
 
-    // Technicians can't log in to the admin site.
-    await app.request("/login", { method: "POST", body: new URLSearchParams({ phone: TECH }), headers: { "Content-Type": "application/x-www-form-urlencoded" } });
-    expect(textsTo(TECH)).toHaveLength(0);
+    // Mike can see his own photo; the chat page shows the thread.
+    expect((await asMike(r2.messages[0].photos[0])).status).toBe(200);
+    expect(await (await asMike("/app/chat")).text()).toContain("Open request #1");
+
+    const progress = await (await asMike("/app/requests/1")).text();
+    expect(progress).toContain("Waiting for approval");
+    expect(progress).toContain("Sent to Dan");
+    expect(progress).toContain("Trane Supply");
+    expect(progress).toContain("Titan Pro universal");
+    expect(await (await asMike("/app/requests/1/status.json")).json()).toMatchObject({ status: "pending" });
+
+    // Mike can't reach the office pages.
+    expect((await asMike("/admin/settings")).headers.get("location")).toBe("/app");
+
+    // Dan approves on the web.
+    const asDan = await signedIn(app, db, dan.id);
+    expect(await (await asDan("/admin/requests/1")).text()).toContain("Approve?");
+    const decided = await asDan("/admin/requests/1/decide", form({ decision: "approved", note: "grab two" }));
+    expect(decodeURIComponent(decided.headers.get("location")!)).toContain("technician has been notified");
+    expect(notes.to("Mike").at(-1)).toMatchObject({ title: "Approved: #1", url: "/app/requests/1" });
+
+    const after = await (await asMike("/app/requests/1")).text();
+    expect(after).toContain("Approved by Dan");
+    expect(after).toContain("grab two");
+    const news = await (await asMike("/app/chat/messages?after=0")).json();
+    expect(news.messages.at(-1).text).toContain("APPROVED by Dan");
+
+    // A second answer doesn't change it.
+    const again = await asDan("/admin/requests/1/decide", form({ decision: "denied" }));
+    expect(decodeURIComponent(again.headers.get("location")!)).toContain("already handled");
+  });
+
+  it("keeps technicians to their own requests and photos", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    await submitOne(app);
+    db.prepare("INSERT INTO people (name, phone, is_tech) VALUES ('Carlos', '+19545550103', 1)").run();
+    const asCarlos = await signedIn(app, db, 4);
+    expect((await asCarlos("/app/requests/1")).status).toBe(404);
+    const photo = saveMedia(Buffer.from([0xff, 0xd8, 0xff]), "image/jpeg");
+    db.prepare("UPDATE requests SET photos_json = ?").run(JSON.stringify([photo.file]));
+    expect((await asCarlos(`/media/${photo.file}`)).status).toBe(404);
+    const asSam = await signedIn(app, db, sam.id);
+    expect((await asSam(`/media/${photo.file}`)).status).toBe(200);
+  });
+
+  it("technician can cancel a pending request", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    await submitOne(app);
+    const asMike = await signedIn(app, db, mike.id);
+    await asMike("/app/requests/1/cancel", { method: "POST" });
+    expect(db.prepare("SELECT status FROM requests").get()).toEqual({ status: "cancelled" });
+  });
+
+  it("turning someone off signs them out", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    const asMike = await signedIn(app, db, mike.id);
+    expect((await asMike("/app")).status).toBe(200);
+    const asDan = await signedIn(app, db, dan.id);
+    await asDan(`/admin/people/${mike.id}`, form({ name: "Mike", is_tech: "1" })); // "active" unchecked
+    expect((await asMike("/app")).status).toBe(401);
+  });
+
+  it("admin makes a sign-in link with a QR code and toggles an approver", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    const asDan = await signedIn(app, db, dan.id);
+    const linkPage = await (await asDan(`/admin/people/${mike.id}/signin-link`, { method: "POST" })).text();
+    expect(linkPage).toContain("data:image/png;base64");
+    expect(linkPage).toMatch(/https:\/\/parts\.example\.com\/signin\/[\w-]+/);
+
+    const settings = await (await asDan("/admin/settings")).text();
+    expect(settings).toContain("1 approver on");
+    expect(settings).toContain("Dan hasn&#39;t turned on");
+
+    await asDan(`/admin/people/${sam.id}`, form({ name: "Sam", is_admin: "1", is_approver: "1", active: "1" }));
+    expect(getPerson(db, sam.id)!.is_approver).toBe(1);
+  });
+
+  it("refuses form posts from other websites", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    const asDan = await signedIn(app, db, dan.id);
+    const res = await asDan(`/admin/people/${sam.id}`, { ...form({ name: "Hacked" }), headers: { ...form({}).headers, Origin: "https://evil.example" } });
+    expect(res.status).toBe(403);
+    expect(getPerson(db, sam.id)!.name).toBe("Sam");
+  });
+
+  it("saves a phone's notification subscription", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    const asDan = await signedIn(app, db, dan.id);
+    expect((await asDan("/push/key")).status).toBe(200);
+    const sub = { endpoint: "https://push.example.com/abc", keys: { p256dh: "key", auth: "auth" } };
+    const res = await asDan("/push/subscribe", { method: "POST", body: JSON.stringify(sub), headers: { "Content-Type": "application/json" } });
+    expect(res.status).toBe(200);
+    expect(db.prepare("SELECT person_id, endpoint FROM push_subscriptions").get()).toEqual({ person_id: dan.id, endpoint: sub.endpoint });
+    expect((await app.request("/push/subscribe", { method: "POST", body: JSON.stringify(sub) })).status).toBe(401);
   });
 });

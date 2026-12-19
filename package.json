@@ -7,8 +7,8 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "test": "vitest run",
-    "simulate": "tsx scripts/simulate.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "signin-link": "node dist/cli/signin-link.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",
@@ -17,12 +17,15 @@
     "hono": "^5.0.3",
     "imapflow": "^2.15.1",
     "mailparser": "^3.15.6",
-    "twilio": "^6.4.1"
+    "qrcode": "^1.5.4",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
     "@types/mailparser": "^3.9.0",
     "@types/node": "^26.6.12",
+    "@types/qrcode": "^1.5.6",
+    "@types/web-push": "^3.6.4",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"

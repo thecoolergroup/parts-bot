@@ -101,12 +101,25 @@ export interface PartsRequest {
   reminders_sent: number;
   last_reminder_at: string | null;
   created_at: string;
+  options_json: string; // SupplyOption[]
+  alternatives_json: string; // PartAlternative[]
+}
+
+export interface ChatMessage {
+  id: number;
+  conversation_id: number;
+  person_id: number;
+  role: "tech" | "bot" | "status";
+  text: string;
+  photos_json: string;
+  request_id: number | null;
+  created_at: string;
 }
 
 export interface Conversation {
   id: number;
   person_id: number;
-  status: "open" | "submitted" | "cancelled" | "expired";
+  status: "open" | "submitted" | "done" | "cancelled" | "expired";
   messages_json: string;
   photos_json: string;
   created_at: string;
@@ -220,28 +233,12 @@ CREATE TABLE IF NOT EXISTS requests (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE TABLE IF NOT EXISTS sms_log (
-  id INTEGER PRIMARY KEY,
-  direction TEXT NOT NULL,
-  phone TEXT NOT NULL,
-  body TEXT NOT NULL DEFAULT '',
-  media_json TEXT NOT NULL DEFAULT '[]',
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   actor TEXT NOT NULL,
   action TEXT NOT NULL,
   details TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE TABLE IF NOT EXISTS login_codes (
-  phone TEXT PRIMARY KEY,
-  code_hash TEXT NOT NULL,
-  expires_at INTEGER NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 0
 );
 
 -- One-time sign-in codes sent by supply house websites (by text to the bot's number, or by email).
@@ -253,6 +250,38 @@ CREATE TABLE IF NOT EXISTS verification_codes (
   code TEXT NOT NULL,
   received_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (source, sender, code, received_at)
+);
+
+-- What technicians and the bot said, for showing the chat in the app.
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INTEGER PRIMARY KEY,
+  conversation_id INTEGER NOT NULL,
+  person_id INTEGER NOT NULL,
+  role TEXT NOT NULL, -- 'tech', 'bot' or 'status'
+  text TEXT NOT NULL DEFAULT '',
+  photos_json TEXT NOT NULL DEFAULT '[]',
+  request_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS chat_messages_conversation ON chat_messages (conversation_id, id);
+
+-- Phones and computers that turned on notifications.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id INTEGER PRIMARY KEY,
+  person_id INTEGER NOT NULL,
+  endpoint TEXT NOT NULL UNIQUE,
+  keys_json TEXT NOT NULL,
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- One-time sign-in links an admin creates for a person's phone.
+CREATE TABLE IF NOT EXISTS signin_links (
+  token_hash TEXT PRIMARY KEY,
+  person_id INTEGER NOT NULL,
+  created_by INTEGER,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -305,6 +334,8 @@ function migrate(db: DB): void {
   addColumn("supply_houses", "login_username_enc", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "login_password_enc", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "login_updated_at", "TEXT");
+  addColumn("requests", "options_json", "TEXT NOT NULL DEFAULT '[]'");
+  addColumn("requests", "alternatives_json", "TEXT NOT NULL DEFAULT '[]'");
 }
 
 export function getSetting(db: DB, key: string): string | undefined {

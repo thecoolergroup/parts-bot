@@ -11,9 +11,9 @@ export const config = {
   databasePath: env("DATABASE_PATH", "./data/partsbot.db"),
   mediaDir: env("MEDIA_DIR", "./data/media"),
   timezone: env("TIMEZONE", "America/New_York"),
-  companyName: env("COMPANY_NAME", "the office"),
+  companyName: env("COMPANY_NAME", ""),
 
-  // First admin, created on startup if no admins exist yet.
+  // First admin, created on startup if no admins exist yet. A sign-in link for them is printed in the server log.
   bootstrapAdminName: env("BOOTSTRAP_ADMIN_NAME", "Admin"),
   bootstrapAdminPhone: env("BOOTSTRAP_ADMIN_PHONE"),
 
@@ -22,12 +22,10 @@ export const config = {
     effort: env("CLAUDE_EFFORT", "medium") as "low" | "medium" | "high",
   },
 
-  twilio: {
-    accountSid: env("TWILIO_ACCOUNT_SID"),
-    authToken: env("TWILIO_AUTH_TOKEN"),
-    phoneNumber: env("TWILIO_PHONE_NUMBER"),
-    // Set to "false" only for local testing behind a tunnel that rewrites URLs.
-    validateSignature: env("TWILIO_VALIDATE_SIGNATURE", "true") !== "false",
+  // Web push notifications. Generated automatically on first start if not set.
+  vapid: {
+    publicKey: env("VAPID_PUBLIC_KEY"),
+    privateKey: env("VAPID_PRIVATE_KEY"),
   },
 
   deepgramApiKey: env("DEEPGRAM_API_KEY"),
@@ -57,9 +55,9 @@ export const config = {
     maxReminders: Number(env("APPROVAL_MAX_REMINDERS", "3")),
   },
 
-  // A conversation with no new message for this long is closed.
+  // A chat with no new message for this long starts fresh next time.
   conversationIdleMinutes: Number(env("CONVERSATION_IDLE_MINUTES", "120")),
 };
 
-export const smsEnabled = () =>
-  Boolean(config.twilio.accountSid && config.twilio.authToken && config.twilio.phoneNumber);
+/** "Fleming Brothers Parts", or just "Parts" when no company name is set. */
+export const appName = (): string => (config.companyName ? `${config.companyName} Parts` : "Parts");

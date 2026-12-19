@@ -3,7 +3,7 @@
 
 import fs from "node:fs";
 import { config } from "./config.js";
-import { mediaPath, type SavedMedia } from "./sms.js";
+import { mediaPath, type SavedMedia } from "./media.js";
 
 export function transcriptionEnabled(): boolean {
   return Boolean(config.deepgramApiKey);

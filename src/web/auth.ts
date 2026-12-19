@@ -1,54 +1,54 @@
-// Admin login: enter your phone number, get a 6-digit code by text. No passwords to manage.
+// Signing in without passwords: an admin makes a one-time sign-in link (or QR code) for a person,
+// the person opens it once on their phone, and that phone stays signed in.
 
 import crypto from "node:crypto";
 import { config } from "../config.js";
-import { type DB, type Person, findPersonByPhone, getPerson, normalizePhone } from "../db.js";
-import type { Messenger } from "../sms.js";
+import { type DB, type Person, getPerson } from "../db.js";
 
-const CODE_MINUTES = 10;
-const MAX_ATTEMPTS = 5;
-const SESSION_DAYS = 30;
+const LINK_DAYS = 7;
+export const SESSION_DAYS = 365;
 export const SESSION_COOKIE = "pb_session";
 
 function hash(value: string): string {
   return crypto.createHmac("sha256", config.sessionSecret).update(value).digest("hex");
 }
 
-export async function sendLoginCode(db: DB, messenger: Messenger, phoneInput: string): Promise<void> {
-  const phone = normalizePhone(phoneInput);
-  const person = phone ? findPersonByPhone(db, phone) : undefined;
-  if (!person?.is_admin) return; // Say nothing either way, so the form doesn't reveal who is an admin.
-  const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
-  db.prepare(
-    `INSERT INTO login_codes (phone, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0)
-     ON CONFLICT(phone) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0`,
-  ).run(phone, hash(`${phone}:${code}`), Date.now() + CODE_MINUTES * 60_000);
-  await messenger.send(phone, `Your parts bot login code is ${code}. It expires in ${CODE_MINUTES} minutes.`);
+/** Make a sign-in link for a person. Any earlier unused link for them stops working. */
+export function createSigninLink(db: DB, personId: number, createdBy: number | null): string {
+  const token = crypto.randomBytes(24).toString("base64url");
+  db.prepare("DELETE FROM signin_links WHERE person_id = ? AND used_at IS NULL").run(personId);
+  db.prepare("INSERT INTO signin_links (token_hash, person_id, created_by, expires_at) VALUES (?, ?, ?, ?)").run(
+    hash(token),
+    personId,
+    createdBy,
+    Date.now() + LINK_DAYS * 86_400_000,
+  );
+  return `${config.publicBaseUrl}/signin/${token}`;
 }
 
-/** Returns a session token if the code is right. */
-export function verifyLoginCode(db: DB, phoneInput: string, code: string): string | null {
-  const phone = normalizePhone(phoneInput);
-  const row = db.prepare("SELECT * FROM login_codes WHERE phone = ?").get(phone) as
-    | { code_hash: string; expires_at: number; attempts: number }
+/** Who a link is for, without using it up (link previews in chat apps open links too). */
+export function signinLinkPerson(db: DB, token: string): Person | undefined {
+  const row = db.prepare("SELECT person_id, expires_at, used_at FROM signin_links WHERE token_hash = ?").get(hash(token)) as
+    | { person_id: number; expires_at: number; used_at: number | null }
     | undefined;
-  if (!row || row.expires_at < Date.now() || row.attempts >= MAX_ATTEMPTS) return null;
-  const expected = Buffer.from(row.code_hash);
-  const given = Buffer.from(hash(`${phone}:${code.trim()}`));
-  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
-    db.prepare("UPDATE login_codes SET attempts = attempts + 1 WHERE phone = ?").run(phone);
-    return null;
-  }
-  db.prepare("DELETE FROM login_codes WHERE phone = ?").run(phone);
-  const person = findPersonByPhone(db, phone);
-  if (!person?.is_admin) return null;
-  const token = crypto.randomBytes(32).toString("base64url");
+  if (!row || row.used_at || row.expires_at < Date.now()) return undefined;
+  const person = getPerson(db, row.person_id);
+  return person?.active ? person : undefined;
+}
+
+/** Use the link up and start a session. Returns the session token. */
+export function useSigninLink(db: DB, token: string): { session: string; person: Person } | null {
+  const person = signinLinkPerson(db, token);
+  if (!person) return null;
+  const used = db.prepare("UPDATE signin_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL").run(Date.now(), hash(token)).changes;
+  if (!used) return null;
+  const session = crypto.randomBytes(32).toString("base64url");
   db.prepare("INSERT INTO sessions (token_hash, person_id, expires_at) VALUES (?, ?, ?)").run(
-    hash(token),
+    hash(session),
     person.id,
     Date.now() + SESSION_DAYS * 86_400_000,
   );
-  return token;
+  return { session, person };
 }
 
 export function sessionPerson(db: DB, token: string | undefined): Person | undefined {
@@ -58,9 +58,18 @@ export function sessionPerson(db: DB, token: string | undefined): Person | undef
     | undefined;
   if (!row || row.expires_at < Date.now()) return undefined;
   const person = getPerson(db, row.person_id);
-  return person?.active && person.is_admin ? person : undefined;
+  return person?.active ? person : undefined;
 }
 
 export function endSession(db: DB, token: string | undefined): void {
   if (token) db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hash(token));
+}
+
+/** Sign a person out everywhere (e.g. a lost phone). */
+export function endAllSessions(db: DB, personId: number): number {
+  return db.prepare("DELETE FROM sessions WHERE person_id = ?").run(personId).changes;
+}
+
+export function signedInDevices(db: DB, personId: number): number {
+  return (db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE person_id = ? AND expires_at > ?").get(personId, Date.now()) as { n: number }).n;
 }

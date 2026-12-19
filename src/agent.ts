@@ -1,4 +1,4 @@
-// Claude reads the technician's texts, photos and voice notes, finds the job in our records,
+// Claude reads the technician's chat messages, photos and voice notes, finds the job in our records,
 // asks short follow-up questions, and finally calls submit_parts_request.
 // Claude never decides warranty status or approves anything: code does that after submission.
 
@@ -51,6 +51,13 @@ export interface PartsSubmission {
   quantity: number;
   urgency: "today" | "this_week";
   notes_for_office: string;
+  alternatives: PartAlternative[];
+}
+
+export interface PartAlternative {
+  kind: "oem" | "universal";
+  description: string;
+  part_number: string;
 }
 
 const str = (description: string) => ({ type: "string" as const, description });
@@ -94,6 +101,21 @@ export const TOOLS: Tool[] = [
         quantity: { type: "integer", description: "How many" },
         urgency: { type: "string", enum: ["today", "this_week"] },
         notes_for_office: str("Anything the office should know (customer waiting, unit down, unsure about part). Empty if nothing"),
+        alternatives: {
+          type: "array",
+          description:
+            "Other parts that would also work, for comparison: the brand's own (OEM) part and/or a universal replacement. Only include ones you're confident fit; empty list if none.",
+          items: {
+            type: "object",
+            properties: {
+              kind: { type: "string", enum: ["oem", "universal"] },
+              description: str("e.g. 'Universal 1/4 HP 825 RPM 208-230V condenser fan motor'"),
+              part_number: str("Part number if known; never guess. Empty if unknown"),
+            },
+            required: ["kind", "description", "part_number"],
+            additionalProperties: false,
+          },
+        },
       },
       required: [
         "customer_record_id",
@@ -108,6 +130,7 @@ export const TOOLS: Tool[] = [
         "quantity",
         "urgency",
         "notes_for_office",
+        "alternatives",
       ],
       additionalProperties: false,
     },
@@ -115,7 +138,7 @@ export const TOOLS: Tool[] = [
 ];
 
 export function systemPrompt(person: Person, today: string): string {
-  return `You are the parts assistant for an air conditioning service company in South Florida. Technicians text you from the field when they need a replacement part. You are texting with ${person.name}, a technician.
+  return `You are the parts assistant for an air conditioning service company in South Florida. Technicians chat with you in the parts app on their phone when they need a replacement part. You are chatting with ${person.name}, a technician.
 
 Your job: work out exactly which part is needed, for which job and which unit, then call submit_parts_request.
 
@@ -123,9 +146,10 @@ What you need before submitting:
 1. The job: a customer name or address. Look it up with find_job_records and pass the matching record id. If several records match (for example two systems at one house), pick the one that fits the unit described or ask which one. If nothing matches, submit with an empty customer_record_id.
 2. The unit: brand, and the model and serial number from the data plate when you can get them. Read data plate photos carefully. Copy model and serial numbers character by character; if a character is unreadable, ask for a closer, straight-on photo rather than guessing. If the technician can't get the data plate, brand alone is fine.
 3. The part: specific enough to buy (for example capacitor MFD and voltage, motor HP/RPM/voltage/rotation, contactor poles and coil voltage). Only fill part_number from a photo of the part label or from the technician.
+4. Alternatives, when useful: if the part could be either the brand's own (OEM) part or a universal replacement, list the options in alternatives so the office can compare them.
 
 Rules:
-- You are texting. Keep every reply short: one to three plain sentences, no markdown, no bullet symbols, no emojis.
+- Keep every reply short: one to three plain sentences, no markdown, no bullet symbols, no emojis. Technicians read on a phone, often on a roof.
 - Ask only for what is missing, and ask for several missing things in one message rather than one at a time.
 - Don't tell the technician whether something is under warranty or where to buy it. The system decides that after you submit, using our install records.
 - Never approve, order or promise anything. Office approval happens separately.
@@ -200,6 +224,7 @@ const FALLBACK_REPLY = "Sorry, I couldn't work that out. Please try again, or ca
 
 export function isValidSubmission(input: unknown): input is PartsSubmission {
   const s = input as Record<string, unknown>;
+  if (s && !Array.isArray(s.alternatives)) s.alternatives = [];
   return (
     !!s &&
     typeof s.part_description === "string" &&

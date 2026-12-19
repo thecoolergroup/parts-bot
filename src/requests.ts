@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import { config } from "./config.js";
 import {
   type Coverage,
@@ -11,9 +10,10 @@ import {
   getPerson,
   getRequest,
   listSupplyHouses,
+  type SupplyHouse,
 } from "./db.js";
-import type { PartsSubmission } from "./agent.js";
-import type { Messenger } from "./sms.js";
+import type { PartAlternative, PartsSubmission } from "./agent.js";
+import type { Notifier } from "./notify.js";
 import { upsertUnit } from "./quickbooks/sync.js";
 import {
   type WarrantyResult,
@@ -25,30 +25,6 @@ import {
   todayIn,
   warrantyHouseFor,
 } from "./warranty.js";
-
-// ---------- Signed approval links (no login needed from the approval text) ----------
-
-const LINK_DAYS = 7;
-
-export function approvalToken(requestId: number, personId: number, issuedAt = Date.now()): string {
-  const payload = `${requestId}.${personId}.${issuedAt}`;
-  const sig = crypto.createHmac("sha256", config.sessionSecret).update(payload).digest("base64url");
-  return `${personId}.${issuedAt}.${sig}`;
-}
-
-export function verifyApprovalToken(requestId: number, token: string): number | null {
-  const [personId, issuedAt, sig] = token.split(".");
-  if (!personId || !issuedAt || !sig) return null;
-  if (Date.now() - Number(issuedAt) > LINK_DAYS * 86_400_000) return null;
-  const expected = approvalToken(requestId, Number(personId), Number(issuedAt)).split(".")[2];
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b) ? Number(personId) : null;
-}
-
-export function approvalLink(requestId: number, personId: number): string {
-  return `${config.publicBaseUrl}/r/${requestId}?t=${approvalToken(requestId, personId)}`;
-}
 
 // ---------- Building a request ----------
 
@@ -91,26 +67,85 @@ const STATUS_WORDS: Record<string, string> = {
   unknown: "UNKNOWN",
 };
 
+// Where the technician could get the part, best first. Price, stock and drive time are
+// filled in by a later step (supplier websites and calls); until then they are null.
+export interface SupplyOption {
+  house_id: number;
+  name: string;
+  role: "warranty_claim" | "if_covered" | "buy";
+  reason: string;
+  confirm_by_call: boolean;
+  phone: string;
+  price: number | null;
+  in_stock: boolean | null;
+  drive_minutes: number | null;
+}
+
+const OEM_CATEGORY_WORDS: Record<string, string> = {
+  compressor: "compressor",
+  coil: "coil",
+  control_board: "control board",
+  motor_blower: "blower motor",
+  txv_valve: "TXV",
+};
+
+function option(house: SupplyHouse, role: SupplyOption["role"], reason: string): SupplyOption {
+  return {
+    house_id: house.id,
+    name: house.name,
+    role,
+    reason,
+    confirm_by_call: !!house.confirm_by_call,
+    phone: house.phone,
+    price: null,
+    in_stock: null,
+    drive_minutes: null,
+  };
+}
+
+function buyReason(house: SupplyHouse, brand: string, category: string): string {
+  const b = brand.toLowerCase();
+  const carries = b !== "" && house.carries_brands.toLowerCase().split(",").some((x) => x.trim() === b);
+  if (carries && OEM_CATEGORY_WORDS[category]) return `${brand} distributor: brand ${OEM_CATEGORY_WORDS[category]}s are usually here`;
+  if (carries) return `Carries ${brand} parts`;
+  const specialties = house.specialties.toLowerCase();
+  if (specialties.includes(category.split("_")[0])) return `Good for ${category.replace(/_/g, " ")}s`;
+  return "Universal parts";
+}
+
+export function buildOptions(db: DB, submission: PartsSubmission, warranty: WarrantyResult): SupplyOption[] {
+  const houses = listSupplyHouses(db);
+  const brand = normalizeBrand(submission.equipment_brand);
+  const options: SupplyOption[] = [];
+  const claimHouse = warrantyHouseFor(brand, houses);
+  if (warranty.parts.status === "covered" && claimHouse) {
+    options.push(option(claimHouse, "warranty_claim", "Warranty claim: bring model and serial"));
+    return options;
+  }
+  if (warranty.parts.status === "check" && claimHouse) {
+    options.push(option(claimHouse, "if_covered", "If the office confirms warranty: claim it here"));
+  }
+  for (const house of suggestSupplyHouses(brand, submission.part_category, houses)) {
+    if (options.some((o) => o.house_id === house.id && o.role === "buy")) continue;
+    options.push(option(house, "buy", buyReason(house, brand, submission.part_category)));
+  }
+  return options;
+}
+
 export function buildRecommendation(db: DB, submission: PartsSubmission, warranty: WarrantyResult): string {
   const houses = listSupplyHouses(db);
   const brand = normalizeBrand(submission.equipment_brand);
+  const options = buildOptions(db, submission, warranty);
+  const byId = new Map(houses.map((h) => [h.id, h]));
+  const label = (o: SupplyOption) => houseLabel(byId.get(o.house_id)!);
   const lines: string[] = [];
-
-  if (warranty.parts.status === "covered") {
-    const claimHouse = warrantyHouseFor(brand, houses);
-    lines.push(
-      claimHouse
-        ? `Get it: ${houseLabel(claimHouse)}. Warranty claim, bring model & serial.`
-        : `Get it: the ${brand || "brand"} distributor. Warranty claim, bring model & serial.`,
-    );
-  } else {
-    const suggested = suggestSupplyHouses(brand, submission.part_category, houses);
-    if (warranty.parts.status === "check") {
-      const claimHouse = warrantyHouseFor(brand, houses);
-      lines.push(`If covered: ${claimHouse ? houseLabel(claimHouse) : "the brand distributor"}. Warranty claim.`);
-    }
-    lines.push(`Buy from: ${suggested.length ? suggested.map(houseLabel).join(", ") : "any supply house"}`);
-  }
+  const claim = options.find((o) => o.role === "warranty_claim");
+  if (claim) return `Get it: ${label(claim)}. Warranty claim, bring model & serial.`;
+  if (warranty.parts.status === "covered") return `Get it: the ${brand || "brand"} distributor. Warranty claim, bring model & serial.`;
+  const ifCovered = options.find((o) => o.role === "if_covered");
+  if (warranty.parts.status === "check") lines.push(`If covered: ${ifCovered ? label(ifCovered) : "the brand distributor"}. Warranty claim.`);
+  const buy = options.filter((o) => o.role === "buy");
+  lines.push(`Buy from: ${buy.length ? buy.map(label).join(", ") : "any supply house"}`);
   return lines.join("\n");
 }
 
@@ -144,8 +179,29 @@ export function summary(req: PartsRequest): string {
 
 export interface RequestContext {
   db: DB;
-  messenger: Messenger;
+  notifier: Notifier;
   now?: Date;
+}
+
+/** A line in the technician's chat thread about their request (submitted, approved, ...). */
+export function addStatusMessage(db: DB, req: PartsRequest, text: string): void {
+  db.prepare("INSERT INTO chat_messages (conversation_id, person_id, role, text, request_id) VALUES (?, ?, 'status', ?, ?)").run(
+    req.conversation_id,
+    req.tech_id,
+    text,
+    req.id,
+  );
+}
+
+const techUrl = (id: number) => `/app/requests/${id}`;
+const adminUrl = (id: number) => `/admin/requests/${id}`;
+
+export function requestOptions(req: PartsRequest): SupplyOption[] {
+  return JSON.parse(req.options_json || "[]") as SupplyOption[];
+}
+
+export function requestAlternatives(req: PartsRequest): PartAlternative[] {
+  return JSON.parse(req.alternatives_json || "[]") as PartAlternative[];
 }
 
 export async function createRequest(
@@ -160,6 +216,7 @@ export async function createRequest(
   const { install, picked } = findInstall(db, submission);
   const customer = install ?? picked;
   const brand = normalizeBrand(submission.equipment_brand) || install?.brand || "";
+  const normalized = { ...submission, equipment_brand: brand };
 
   const warranty = evaluateWarranty({
     today,
@@ -169,7 +226,9 @@ export async function createRequest(
     repairs: repairsFor(db, customer),
     supplyHouses: listSupplyHouses(db),
   });
-  const recommendation = buildRecommendation(db, { ...submission, equipment_brand: brand }, warranty);
+  const recommendation = buildRecommendation(db, normalized, warranty);
+  const options = buildOptions(db, normalized, warranty);
+  const alternatives = (submission.alternatives ?? []).filter((a) => a.description.trim()).slice(0, 4);
 
   // Remember this unit's serial number for next time.
   if (submission.equipment_serial) {
@@ -193,8 +252,8 @@ export async function createRequest(
     .prepare(
       `INSERT INTO requests (tech_id, conversation_id, status, job_label, coverage_id, customer_name, address,
          equipment_brand, equipment_model, equipment_serial, equipment_type, part_description, part_number, part_category,
-         quantity, urgency, tech_notes, warranty_json, recommendation, photos_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         quantity, urgency, tech_notes, warranty_json, recommendation, photos_json, options_json, alternatives_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       tech.id,
@@ -217,26 +276,25 @@ export async function createRequest(
       JSON.stringify(warranty),
       recommendation,
       JSON.stringify(photos),
+      JSON.stringify(options),
+      JSON.stringify(alternatives),
     );
   const req = getRequest(db, Number(info.lastInsertRowid))!;
   audit(db, tech.name, "request_created", `#${req.id} ${status}`);
 
   if (status === "direct") {
-    await ctx.messenger.send(tech.phone, `Request #${req.id}\n${summary(req)}`);
+    addStatusMessage(db, req, `Request #${req.id} is ready. No approval needed. ${recommendation.split("\n").join(" ")}`);
   } else {
-    await ctx.messenger.send(
-      tech.phone,
-      `Request #${req.id} sent to the office for approval. I'll text you when it's approved.\n\n${summary(req)}`,
-    );
+    addStatusMessage(db, req, `Request #${req.id} sent to the office for approval. You'll get a notification when it's decided.`);
     for (const approver of approvers) {
-      await ctx.messenger.send(approver.phone, approverText(req, tech, approver));
+      await ctx.notifier.notify(approver, {
+        title: `Parts request #${req.id}${req.urgency === "today" ? " (needed today)" : ""}`,
+        body: `${tech.name}: ${req.part_description} for ${req.job_label}`,
+        url: adminUrl(req.id),
+      });
     }
   }
   return req;
-}
-
-function approverText(req: PartsRequest, tech: Person, approver: Person, prefix = "Parts request"): string {
-  return `${prefix} #${req.id} from ${tech.name}${req.urgency === "today" ? " (needed today)" : ""}\n${summary(req)}\n\nReply YES ${req.id} to approve or NO ${req.id} with a reason. Details: ${approvalLink(req.id, approver.id)}`;
 }
 
 // ---------- Decisions ----------
@@ -262,20 +320,22 @@ export async function decide(
   if (changed === 0) return "already_decided";
   audit(db, admin.name, `request_${decision}`, `#${requestId}${note ? `: ${note}` : ""}`);
 
-  const tech = getPerson(db, req.tech_id);
   const updated = getRequest(db, requestId)!;
+  const noteText = note.trim() ? ` Note: ${note.trim()}` : "";
+  addStatusMessage(
+    db,
+    updated,
+    decision === "approved"
+      ? `Request #${requestId} APPROVED by ${admin.name}. Go ahead.${noteText}`
+      : `Request #${requestId} NOT APPROVED by ${admin.name}.${noteText}`,
+  );
+  const tech = getPerson(db, req.tech_id);
   if (tech) {
-    const noteLine = note.trim() ? `\nNote from ${admin.name}: ${note.trim()}` : "";
-    await ctx.messenger.send(
-      tech.phone,
-      decision === "approved"
-        ? `APPROVED by ${admin.name}: request #${requestId}. Go ahead.${noteLine}\n\n${summary(updated)}`
-        : `NOT APPROVED by ${admin.name}: request #${requestId} (${updated.part_description}).${noteLine}\nCall the office if you have questions.`,
-    );
-  }
-  for (const other of activeApprovers(db)) {
-    if (other.id === admin.id) continue;
-    await ctx.messenger.send(other.phone, `#${requestId} was ${decision} by ${admin.name}. No action needed.`);
+    await ctx.notifier.notify(tech, {
+      title: decision === "approved" ? `Approved: #${requestId}` : `Not approved: #${requestId}`,
+      body: `${updated.part_description} (${admin.name})${noteText}`,
+      url: techUrl(requestId),
+    });
   }
   return "ok";
 }
@@ -286,15 +346,13 @@ export async function cancelRequest(ctx: RequestContext, requestId: number, tech
     .run(requestId, tech.id).changes;
   if (changed === 0) return false;
   audit(ctx.db, tech.name, "request_cancelled", `#${requestId}`);
-  for (const approver of activeApprovers(ctx.db)) {
-    await ctx.messenger.send(approver.phone, `#${requestId} was cancelled by ${tech.name}. No action needed.`);
-  }
+  addStatusMessage(ctx.db, getRequest(ctx.db, requestId)!, `Request #${requestId} cancelled.`);
   return true;
 }
 
 // ---------- Reminders ----------
 
-/** Re-send pending requests to approvers who haven't answered. Run every minute. */
+/** Nudge approvers about requests nobody has answered. Run every minute. */
 export async function sendReminders(ctx: RequestContext): Promise<number> {
   const { db } = ctx;
   const now = (ctx.now ?? new Date()).getTime();
@@ -305,20 +363,23 @@ export async function sendReminders(ctx: RequestContext): Promise<number> {
     const last = Date.parse(`${(req.last_reminder_at ?? req.created_at).replace(" ", "T")}Z`);
     if (now - last < waitMs) continue;
     const tech = getPerson(db, req.tech_id);
-    const approvers = activeApprovers(db);
     if (!tech) continue;
+    const approvers = activeApprovers(db);
     if (approvers.length === 0) {
       // Every approver was switched off while this was waiting: release it to the technician.
       db.prepare("UPDATE requests SET status = 'direct', decided_at = datetime('now') WHERE id = ? AND status = 'pending'").run(req.id);
-      await ctx.messenger.send(tech.phone, `Approval is no longer required. Request #${req.id}:\n${summary(req)}`);
+      addStatusMessage(db, req, `Approval is no longer required for request #${req.id}. ${req.recommendation.split("\n").join(" ")}`);
+      await ctx.notifier.notify(tech, { title: `Request #${req.id}: go ahead`, body: "Approval is no longer required.", url: techUrl(req.id) });
       continue;
     }
     for (const approver of approvers) {
-      await ctx.messenger.send(approver.phone, approverText(req, tech, approver, "REMINDER: parts request"));
+      await ctx.notifier.notify(approver, {
+        title: `Reminder: parts request #${req.id}`,
+        body: `${tech.name} is waiting: ${req.part_description} for ${req.job_label}`,
+        url: adminUrl(req.id),
+      });
     }
-    if (req.reminders_sent === 0) {
-      await ctx.messenger.send(tech.phone, `Request #${req.id} is still waiting for approval. I've reminded the office.`);
-    }
+    if (req.reminders_sent === 0) addStatusMessage(db, req, `Still waiting for approval on #${req.id}. The office has been reminded.`);
     db.prepare("UPDATE requests SET reminders_sent = reminders_sent + 1, last_reminder_at = ? WHERE id = ?").run(
       new Date(now).toISOString().replace("T", " ").slice(0, 19),
       req.id,

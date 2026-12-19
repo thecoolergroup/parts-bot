@@ -1,8 +1,8 @@
 # Setup guide
 
-You need: a place to run the app, Claude, a texting number, QuickBooks access, an encryption key for stored logins, and optionally voice-note transcription and a verification mailbox. Do steps 1–3 first: Twilio texting registration can take a week or two, so start it early.
+You need: a place to run the app (with an https address), Claude, QuickBooks access, an encryption key for stored logins, and optionally voice-note transcription and a verification mailbox.
 
-Technicians don't need any account: they just text the bot's number.
+Technicians don't need any account: an admin signs their phone in with a one-time link or QR code.
 
 ## 1. Anthropic API (Claude)
 
@@ -12,12 +12,11 @@ Technicians don't need any account: they just text the bot's number.
 
 The bot uses `claude-opus-5-5` at `medium` effort. To lower cost, set `CLAUDE_MODEL=claude-sonnet-5-5`.
 
-## 2. Twilio (the texting number)
+## 2. Notifications (nothing to sign up for)
 
-1. Create a Twilio account and buy a local (954/305) phone number with SMS and MMS.
-2. **Register for business texting.** US carriers block texts from unregistered business numbers. In the Twilio console, complete **A2P 10DLC** registration (your business "brand" plus a "campaign"; describe it as *internal notifications to employees about parts requests*). Approval usually takes days, sometimes a couple of weeks. A toll-free number with toll-free verification is the alternative.
-3. Values for the environment: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` (like `+19545551234`).
-4. After deploying (step 5), open the number's settings and set **A message comes in** to Webhook, `https://YOUR-APP-ADDRESS/twilio/sms`, HTTP POST.
+Phone notifications use web push, built into browsers, so no texting service is needed. The app creates its own keys the first time it starts and keeps them in the database. To set them yourself instead, run `npx web-push generate-vapid-keys` and set `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`. Changing the keys later means everyone has to turn notifications on again.
+
+The app must be served over **https** for notifications and the iPhone Home Screen app to work. The hosts in step 6 give you https automatically.
 
 ## 3. QuickBooks (read-only use)
 
@@ -26,14 +25,14 @@ The bot reads invoices and sales receipts to find installs and repair warranties
 1. Sign in at **developer.intuit.com** with a QuickBooks admin login, and create an app for **QuickBooks Online and Payments** with the **Accounting** scope.
 2. Under the app's **Production** settings, complete Intuit's app questions (a private app for your own company is fine), then copy the production **Client ID** and **Client Secret** into `QBO_CLIENT_ID` and `QBO_CLIENT_SECRET`.
 3. Add this **Redirect URI**: `https://YOUR-APP-ADDRESS/admin/quickbooks/callback`.
-4. After deploying, log in to the admin website, open **Settings**, and click **Connect QuickBooks**. Choose your company and allow access. The first read starts right away; after that it runs every night at 2 am.
-5. Check **Records** on the admin website: you should see your system installs (about 500 since 2020).
+4. After deploying, sign in, open **Settings**, and click **Connect QuickBooks**. Choose your company and allow access. The first read starts right away; after that it runs every night at 2 am.
+5. Check **Records**: you should see your system installs (about 500 since 2020).
 
 Intuit's access scope allows both reading and writing; there is no read-only option. The app's code only reads.
 
 ## 4. Deepgram (voice notes), optional
 
-Without it, voice notes get a reply asking the technician to use the microphone on their keyboard instead, which works fine.
+Without it, the chat has no record button and technicians use the microphone on their phone keyboard to dictate, which works fine.
 
 1. Create an account at **deepgram.com** and create an API key.
 2. Set `DEEPGRAM_API_KEY`.
@@ -42,13 +41,11 @@ Without it, voice notes get a reply asking the technician to use the microphone 
 
 **Encryption key.** Supply house website logins and the mailbox password are stored encrypted. Generate a key with `openssl rand -hex 32` and set it as `CREDENTIALS_KEY`. Keep a copy in your password manager: if the key is lost, the saved logins have to be entered again. Logins are never shown again after saving, never written to the activity log, and never sent to the AI.
 
-**Supply house websites.** On the admin website, open **Settings → Supply houses → (name)** to set:
+**Supply house websites.** Open **Settings → Supply houses → (name)** to set:
 - **Call to confirm stock**: technicians are told to call ahead (with the counter's number), and later the bot will make that call itself.
 - **Website address, username and password**: used by the price and stock lookups in a later step. Check each supplier's website terms, or ask your rep, before automated sign-in is turned on.
 
-**Sign-in codes.** If a supplier website sends a one-time code at sign-in, choose one of these on that supplier's account:
-1. **Text the code to the bot's phone number** (simplest). The bot saves codes texted to its number from numbers that aren't on the people list, and never replies to them.
-2. **Email the code to a verification mailbox.** Create a mailbox just for this, for example a new Gmail account, and use it as the login email on the supplier websites. Don't connect anyone's main inbox. The bot only reads mail from the last few minutes, only from the supply house website domains, and keeps only the code.
+**Sign-in codes.** If a supplier website sends a one-time code at sign-in, have it emailed to a verification mailbox. Create a mailbox just for this, for example a new Gmail account, and use it as the login email on the supplier websites. Don't connect anyone's main inbox. The bot only reads mail from the last few minutes, only from the supply house website domains, and keeps only the code.
 
 Connecting the mailbox (Settings → Verification mailbox):
 - **Gmail:** turn on 2-Step Verification for the account, create an **app password** (Google Account → Security → App passwords), and enter the address and app password.
@@ -64,31 +61,32 @@ Any host that runs a Docker container with a **persistent disk** works (for exam
 4. Add the environment variables from `.env.example`:
    - `PUBLIC_BASE_URL`: the service's https address, e.g. `https://parts-bot.onrender.com`
    - `SESSION_SECRET`: a long random string
+   - `COMPANY_NAME`: shown in the app's title, e.g. `Fleming Brothers`
    - `BOOTSTRAP_ADMIN_NAME` / `BOOTSTRAP_ADMIN_PHONE`: the first admin (gets Approver switched on)
    - `CREDENTIALS_KEY` from step 5
-   - the Anthropic, Twilio, QuickBooks and Deepgram values from steps 1–4 (and the Microsoft values if you use Outlook)
+   - the Anthropic, QuickBooks and Deepgram values from steps 1–4 (and the Microsoft values if you use Outlook)
 5. Deploy, then open `https://YOUR-APP-ADDRESS/health`: it should say `{"ok":true}`.
 
 Use a plan that stays running all the time: the app sends approval reminders and runs the nightly QuickBooks read.
 
 ## 7. First run
 
-1. Go to `https://YOUR-APP-ADDRESS/login`, enter the first admin's mobile number, and type in the texted code.
-2. **Settings → People:** add your 5 technicians and the other 3 admins, one at a time or several at once by pasting lines like `Mike Rivera, 954-555-0101` (add `, admin` for admins). Switch **Approver** on for whoever should approve. **The bot only answers numbers on this list**; texts from any other number get no reply, and switching someone's Active box off stops replies to them.
+1. Open the host's log: on first start the app prints a sign-in link for the first admin. Open it on your phone and tap **Sign in**. (Lost it? Run `npm run signin-link -- <your mobile number>` in the host's shell.) On iPhone, add the app to the Home Screen, open it from there, and tap **Turn on notifications**.
+2. **Settings → People:** add your 5 technicians and the other 3 admins, one at a time or several at once by pasting lines like `Mike Rivera, 954-555-0101` (add `, admin` for admins). Switch **Approver** on for whoever should approve. Then tap **Sign-in link** for each person and let them scan the QR code with their phone. **Only people on this list can sign in**, and switching someone's Active box off signs them out everywhere. Make sure every approver turns on notifications: Settings warns about any who haven't.
 3. **Settings → Supply houses:** check the brand mappings (especially which house handles Rheem/Ruud warranty claims), add counter phone numbers, tick **Call to confirm stock** where needed, and save website logins.
 4. Connect QuickBooks (step 3.4).
-5. Have one technician text the bot a test request, and approve it by replying `YES` and the number.
+5. Have one technician make a test request in the app, and approve it from the notification (or **Requests** in the app).
 
 ## Approval switches
 
 - One or more approvers on: requests go to them, and the first answer counts.
 - All approvers off: technicians get the recommendation straight away. Requests are still logged on the website.
-- If approvers are switched off while a request is waiting, the technician is sent the recommendation at the next reminder.
+- If approvers are switched off while a request is waiting, it's released to the technician at the next reminder.
 
 ## Costs to expect
 
 - Claude: pay per use; with about 20–30 requests a day, roughly $50–150 a month (less on `claude-sonnet-5-5`).
-- Twilio: a phone number plus a small amount per text and photo, and a one-time and monthly fee for the A2P registration.
+- Notifications: free.
 - Deepgram: a fraction of a cent per voice note.
 - Hosting: a small always-on server plus a disk.
 

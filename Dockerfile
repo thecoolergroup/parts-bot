@@ -13,6 +13,7 @@ ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
+COPY public ./public
 # Mount a persistent disk at /app/data so the database and photos survive restarts.
 ENV DATABASE_PATH=/app/data/partsbot.db MEDIA_DIR=/app/data/media
 EXPOSE 3000
