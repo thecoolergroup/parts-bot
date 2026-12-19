@@ -179,12 +179,12 @@ export function page(title: string, content: Body, opts: PageOptions = {}): Body
       </head>
       <body>
         <header>
-          <a href="${area === "admin" ? "/admin/" : "/app"}">Parts</a>
-          ${person && area === "tech" ? html`<a href="/app/chat/new">+ New request</a>${person.is_admin ? html`<a href="/admin/">Office</a>` : ""}` : ""}
+          ${!person ? html`<a href="/">Parts</a>` : ""}
+          ${person && area === "tech"
+            ? html`<a href="/app">Requests</a><a href="/app/chat/new">+ New request</a>${person.is_admin ? html`<a href="/admin/">Office</a>` : ""}`
+            : ""}
           ${person && area === "admin"
-            ? html`<a href="/admin/">Requests</a><a href="/admin/records">Records</a><a href="/admin/settings">Settings</a>${person.is_tech
-                  ? html`<a href="/app">My requests</a>`
-                  : ""}`
+            ? html`<a href="/admin/">Requests</a><a href="/admin/settings">Settings</a>${person.is_tech ? html`<a href="/app">My requests</a>` : ""}`
             : ""}
           ${person ? html`<span class="who"><span class="name">${person.name} · </span><a href="/logout">Sign out</a></span>` : ""}
         </header>

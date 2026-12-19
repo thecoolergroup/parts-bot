@@ -305,8 +305,10 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
     const units = (db.prepare("SELECT COUNT(*) AS n FROM units").get() as { n: number }).n;
     return c.html(
       page(
-        "Records",
-        html`<div class="card">
+        "Warranty records",
+        html`<p><a href="/admin/settings">← Settings</a></p>
+          <div class="card">
+          <h2>Warranty records from QuickBooks</h2>
           <p class="muted">${counts.map((r) => `${r.n} ${r.kind === "system" ? "system installs" : "repair warranties"}`).join(" · ")} · ${units} serial numbers on file</p>
           <form class="row" method="get"><input type="text" name="q" value="${q}" placeholder="Customer, address or invoice #" style="flex:1" /><button>Search</button></form>
           <table class="stack">
@@ -412,6 +414,7 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
                       <a href="/admin/quickbooks/connect">Reconnect</a>
                     </div>`
                 : html`<a href="/admin/quickbooks/connect"><button>Connect QuickBooks</button></a>`}
+            <p style="margin-top:12px"><a class="button light small" href="/admin/records">Warranty records read from QuickBooks →</a></p>
           </div>
 
           <div class="card">
