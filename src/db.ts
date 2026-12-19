@@ -166,6 +166,7 @@ export interface Conversation {
   status: "open" | "submitted" | "done" | "cancelled" | "expired";
   messages_json: string;
   photos_json: string;
+  next_parts_json?: string; // other parts asked for in this chat, offered as new requests after it's sent
   created_at: string;
   updated_at: string;
 }
@@ -417,6 +418,7 @@ function migrate(db: DB): void {
   addColumn("supply_houses", "geo_label", "TEXT NOT NULL DEFAULT ''");
   addColumn("requests", "drive_json", "TEXT NOT NULL DEFAULT ''");
   addColumn("requests", "reminders_off", "INTEGER NOT NULL DEFAULT 0");
+  addColumn("conversations", "next_parts_json", "TEXT NOT NULL DEFAULT '[]'");
   addColumn("requests", "deny_go_to", "TEXT NOT NULL DEFAULT ''");
   addColumn("requests", "deny_part", "TEXT NOT NULL DEFAULT ''");
   addColumn("people", "last_lat", "REAL");

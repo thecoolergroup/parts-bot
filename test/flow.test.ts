@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { CreateMessage } from "../src/agent.js";
-import { sendChatMessage } from "../src/chat.js";
+import { chatMessages, currentConversation, finishSentChat, nextParts, sendChatMessage } from "../src/chat.js";
 import { type DB, type Person, getPerson, openDb } from "../src/db.js";
 import { saveMedia } from "../src/media.js";
 import { upsertCoverage } from "../src/quickbooks/sync.js";
@@ -117,10 +117,25 @@ describe("technician chat with approval", () => {
     expect(second.calls[0].messages).toHaveLength(3);
     expect(db.prepare("SELECT COUNT(*) AS n FROM requests").get()).toEqual({ n: 1 });
 
-    // The next message after a submitted request starts a fresh conversation.
+    // One chat, one request: a message into the sent chat isn't passed on; the tech is sent to a new request.
     const third = scripted([[text("Sure, what part?")]]);
+    const closed = await sendChatMessage({ db, notifier: notes.notifier, createMessage: third.createMessage }, mike, { text: "another one", media: [] });
+    expect(closed).toEqual({ messages: [], closed: true });
+    expect(third.calls).toHaveLength(0);
+
+    // "New request" closes the sent chat and starts a fresh conversation.
+    finishSentChat(db, mike);
     await sendChatMessage({ db, notifier: notes.notifier, createMessage: third.createMessage }, mike, { text: "another one", media: [] });
     expect(third.calls[0].messages).toHaveLength(1);
+  });
+
+  it("asking for two parts sends the first and offers a new request for the other", async () => {
+    const { createMessage } = scripted([[toolUse("t1", "submit_parts_request", { ...submission(""), other_parts: ["40A 2-pole contactor 24V coil"] })]]);
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage }, mike, { text: "need a 45/5 cap and a 40A contactor", media: [] });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM requests").get()).toEqual({ n: 1 });
+    const convo = currentConversation(db, mike)!;
+    expect(nextParts(convo)).toEqual(["40A 2-pole contactor 24V coil"]);
+    expect(chatMessages(db, convo.id).at(-1)!.text).toContain("One part per request. You also asked for: 40A 2-pole contactor 24V coil");
   });
 
   it("tells technicians how to dictate when voice notes aren't set up", async () => {
@@ -343,6 +358,49 @@ describe("web app", () => {
     expect(await list("number=00000")).toContain("/admin/requests/1");
     expect(await list("number=00007")).not.toContain("/admin/requests/1");
     expect(await list("")).toContain("Decided by");
+  });
+
+  it("a sent chat is finished: clear New request buttons, one per other part, and a fresh chat after", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    const asMike = await signedIn(app, db, mike.id);
+    const { createMessage } = scripted([[toolUse("t1", "submit_parts_request", { ...submission(""), other_parts: ["40A contactor"] })]]);
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage }, mike, { text: "cap and a 40A contactor", media: [] });
+
+    const done = await (await asMike("/app/chat")).text();
+    expect(done).toContain("Request #00000 sent. This chat is finished.");
+    expect(done).toContain("+ New request: 40A contactor");
+    expect(done).toContain("+ New request for another part");
+    expect(done).not.toContain('id="chat-form"');
+    // Typing into the finished chat is refused, so nothing gets mixed into request #00000.
+    const fd = new FormData();
+    fd.append("text", "also a filter");
+    expect(await (await asMike("/app/chat/send", { method: "POST", body: fd })).json()).toMatchObject({ closed: true });
+
+    // The button for the other part opens a new chat with it typed in.
+    expect(done).toContain('value="40A contactor for Sample, 1 Palm Ave"'); // same job, so it isn't retyped
+    const reset = await asMike("/app/chat/reset", form({ prefill: "40A contactor" }));
+    expect(reset.headers.get("location")).toBe("/app/chat?text=40A%20contactor");
+    const fresh = await (await asMike(reset.headers.get("location")!)).text();
+    expect(fresh).toContain('id="chat-form"');
+    expect(fresh).toContain(">40A contactor</textarea>");
+    expect(fresh).toContain("One part per request.");
+  });
+
+  it("the New request link closes a sent chat but keeps one in progress", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    const asMike = await signedIn(app, db, mike.id);
+    const ask = scripted([[text("What voltage?")]]);
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage: ask.createMessage }, mike, { text: "contactor", media: [] });
+    expect((await asMike("/app/chat/new")).headers.get("location")).toBe("/app/chat");
+    expect(await (await asMike("/app/chat")).text()).toContain("What voltage?");
+
+    const sent = scripted([[toolUse("t1", "submit_parts_request", submission(""))]]);
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage: sent.createMessage }, mike, { text: "24V", media: [] });
+    expect(await (await asMike("/app/chat")).text()).toContain("This chat is finished");
+    await asMike("/app/chat/new");
+    const fresh = await (await asMike("/app/chat")).text();
+    expect(fresh).not.toContain("What voltage?");
+    expect(fresh).toContain('id="chat-form"');
   });
 
   it("keeps technicians to their own requests and photos", async () => {

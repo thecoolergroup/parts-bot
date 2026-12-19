@@ -30,6 +30,7 @@ export interface ChatInput {
 export interface ChatResult {
   messages: ChatMessage[]; // the new messages to show, in order
   requestId?: number;
+  closed?: boolean; // the chat on screen already ended in a request: nothing was sent, start a new request instead
 }
 
 const CLAUDE_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
@@ -72,6 +73,25 @@ export function currentConversation(db: DB, person: Person): Conversation | unde
 
 export function chatMessages(db: DB, conversationId: number, afterId = 0): ChatMessage[] {
   return db.prepare("SELECT * FROM chat_messages WHERE conversation_id = ? AND id > ? ORDER BY id").all(conversationId, afterId) as ChatMessage[];
+}
+
+/** Other parts the technician asked for in a chat that has been sent: each is offered as a new request. */
+export function nextParts(conversation: Conversation | undefined): string[] {
+  try {
+    return (JSON.parse(conversation?.next_parts_json || "[]") as unknown[]).filter((p): p is string => typeof p === "string" && !!p.trim());
+  } catch {
+    return [];
+  }
+}
+
+/** The request a finished chat created. */
+export function chatRequestId(db: DB, conversationId: number): number | undefined {
+  return (db.prepare("SELECT id FROM requests WHERE conversation_id = ? ORDER BY id DESC LIMIT 1").get(conversationId) as { id: number } | undefined)?.id;
+}
+
+/** "New request" link: close a chat that was already sent, but keep one that is still in progress. */
+export function finishSentChat(db: DB, person: Person): void {
+  db.prepare("UPDATE conversations SET status = 'done' WHERE person_id = ? AND status = 'submitted'").run(person.id);
 }
 
 /** "New request" button: drop the conversation in progress and start fresh. */
@@ -142,6 +162,8 @@ async function buildUserContent(deps: ChatDeps, input: ChatInput): Promise<{ con
 
 async function handleChatMessage(deps: ChatDeps, person: Person, input: ChatInput): Promise<ChatResult> {
   const { db } = deps;
+  // One chat, one request: once a chat has been sent, the technician starts a new one for anything else.
+  if (currentConversation(db, person)?.status === "submitted") return { messages: [], closed: true };
   const conversation = openConversation(db, person) ?? (resetChat(db, person), startConversation(db, person));
   const firstNew = (db.prepare("SELECT COALESCE(MAX(id), 0) AS n FROM chat_messages").get() as { n: number }).n;
 
@@ -181,5 +203,16 @@ async function handleChatMessage(deps: ChatDeps, person: Person, input: ChatInpu
     conversation.id,
   );
   const req = await createRequest({ db, notifier: deps.notifier }, person, conversation.id, outcome.submission, allPhotos);
+  const others = (outcome.submission.other_parts ?? []).map((p) => p.trim()).filter(Boolean).slice(0, 5);
+  if (others.length) {
+    db.prepare("UPDATE conversations SET next_parts_json = ? WHERE id = ?").run(JSON.stringify(others), conversation.id);
+    addMessage(
+      db,
+      conversation,
+      person,
+      "bot",
+      `One part per request. You also asked for: ${others.join("; ")}. Tap "New request" below for ${others.length === 1 ? "it" : "each one"}.`,
+    );
+  }
   return { messages: chatMessages(db, conversation.id, firstNew), requestId: req.id };
 }

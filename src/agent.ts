@@ -52,6 +52,7 @@ export interface PartsSubmission {
   urgency: "today" | "this_week";
   notes_for_office: string;
   alternatives: PartAlternative[];
+  other_parts?: string[]; // other parts the technician asked for in the same chat: each becomes its own new request
 }
 
 export interface PartAlternative {
@@ -101,6 +102,12 @@ export const TOOLS: Tool[] = [
         quantity: { type: "integer", description: "How many" },
         urgency: { type: "string", enum: ["today", "this_week"] },
         notes_for_office: str("Anything the office should know (customer waiting, unit down, unsure about part). Empty if nothing"),
+        other_parts: {
+          type: "array",
+          description:
+            "Other, different parts the technician also asked for in this chat (not alternatives for this one), each as a short description with any specs given, e.g. '40A 2-pole contactor 24V coil'. They become separate requests. Empty list if none.",
+          items: { type: "string" },
+        },
         alternatives: {
           type: "array",
           description:
@@ -131,6 +138,7 @@ export const TOOLS: Tool[] = [
         "urgency",
         "notes_for_office",
         "alternatives",
+        "other_parts",
       ],
       additionalProperties: false,
     },
@@ -150,6 +158,8 @@ Everything else is optional. Use it when the technician gives it, but don't ask 
 - Alternatives: if the part could be the brand's own (OEM) part or a universal replacement, list both in alternatives so the office can compare.
 
 Technicians often send several short messages in a row. Treat them as one request. As soon as you know the part, submit; don't ask "anything else?".
+
+One chat is one request for one part (any quantity). If the technician asks for two or more different parts, work on the first one only and put the others in other_parts when you submit; the app then offers a new request for each. Say so in one short sentence if you need to ask a question first, e.g. "One part per request: let's do the capacitor first, then I'll start a new request for the contactor."
 
 Rules:
 - Keep every reply short: one to three plain sentences, no markdown, no bullet symbols, no emojis. Technicians read on a phone, often on a roof.

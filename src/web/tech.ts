@@ -3,7 +3,7 @@ import { checksForRequest } from "../priceChecks.js";
 
 import type { Hono } from "hono";
 import { html, raw } from "hono/html";
-import { GREETING, chatMessages, currentConversation, resetChat, sendChatMessage, type ChatDeps } from "../chat.js";
+import { GREETING, chatMessages, chatRequestId, currentConversation, finishSentChat, nextParts, resetChat, sendChatMessage, type ChatDeps } from "../chat.js";
 import { saveLocation, requestCode, type ChatMessage, type PartsRequest, type Person, activeApprovers, getPerson, getRequest } from "../db.js";
 import { type SavedMedia, MEDIA_TYPES, baseType, saveMedia } from "../media.js";
 import { cancelRequest, requestOptions } from "../requests.js";
@@ -41,12 +41,14 @@ const CHAT_SCRIPT = `
   var pending = [];
   var lastId = Number(thread.dataset.last || 0);
   var busy = false;
+  var sentRequest = false; // this chat became a request: anything typed after that belongs in a new one
 
   function esc(s){ return String(s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
   function scroll(){ window.scrollTo(0, document.body.scrollHeight); }
   function add(m, before){
     if (m.id && m.id <= lastId) return;
     if (m.id) lastId = m.id;
+    var so = document.getElementById('startover'); if (so && m.role === 'tech') so.hidden = false;
     var div = document.createElement('div');
     div.className = 'msg ' + m.role;
     var html = '';
@@ -85,7 +87,23 @@ const CHAT_SCRIPT = `
     });
   }
 
-  photoInput.onchange = function(){
+  // A finished chat: show anything that was typed too late, so it can start the next request.
+  var unsent = document.getElementById('unsent');
+  if (unsent) {
+    var left = sessionStorage.getItem('pb-unsent');
+    if (left) {
+      document.getElementById('unsent-text').textContent = left;
+      unsent.querySelector('input[name=prefill]').value = left;
+      unsent.hidden = false;
+    }
+    sessionStorage.removeItem('pb-unsent');
+  }
+  function keepUnsent(texts){
+    var t = texts.filter(Boolean).join('\\n');
+    if (t) sessionStorage.setItem('pb-unsent', t);
+  }
+
+  if (form) photoInput.onchange = function(){
     Array.prototype.forEach.call(photoInput.files, function(f){
       shrink(f).then(function(b){
         pending.push({blob:b, name:'photo.jpg'});
@@ -120,11 +138,12 @@ const CHAT_SCRIPT = `
   var outbox = [];
   function send(extra){
     var text = input.value.trim();
+    if (sentRequest) { keepUnsent([text]); location.reload(); return; }
     if (!text && pending.length === 0 && !extra) return;
     var files = pending.slice();
     if (extra) files.push(extra);
     var bubble = add({ role:'tech', text: extra ? (text || '🎤 Voice note') : text, photos: pending.map(function(p){ return URL.createObjectURL(p.blob); }) });
-    input.value = ''; pending = []; preview.innerHTML = '';
+    input.value = ''; fit(); pending = []; preview.innerHTML = '';
     outbox.push({ text: text, files: files, bubble: bubble });
     if (!busy) next();
   }
@@ -143,17 +162,32 @@ const CHAT_SCRIPT = `
       if (!r.ok) throw new Error('send failed');
       return r.json();
     }).then(function(data){
+      if (data.closed) {
+        // The chat on screen was already sent: keep the words for a new request.
+        keepUnsent(batch.map(function(b){ return b.text; }).concat(outbox.map(function(b){ return b.text; })));
+        outbox.length = 0; sentRequest = true; location.reload(); return;
+      }
       // Replace the bubbles with what the server saved, keeping newer waiting messages below the reply.
       batch.forEach(function(b){ b.bubble.remove(); });
       var anchor = outbox.length ? outbox[0].bubble : null;
       data.messages.forEach(function(m){ add(m, anchor); });
+      if (data.requestId) {
+        // Request sent: this chat is finished. Show the "New request" buttons.
+        sentRequest = true;
+        keepUnsent(outbox.map(function(b){ return b.text; }));
+        outbox.length = 0;
+        setTimeout(function(){ location.reload(); }, 2500);
+      }
     }).catch(function(){
       add({role:'bot', text:'That didn\\'t send. Check your signal and try again.'}, outbox.length ? outbox[0].bubble : null);
     }).finally(next);
   }
 
-  form.onsubmit = function(e){ e.preventDefault(); send(); };
-  input.addEventListener('keydown', function(e){ if (e.key === 'Enter' && !e.shiftKey && window.innerWidth > 700) { e.preventDefault(); send(); } });
+  // The box grows with what's typed (or pre-filled for the next part), up to a few lines.
+  function fit(){ input.style.height = 'auto'; input.style.height = Math.min(120, Math.max(44, input.scrollHeight + 2)) + 'px'; }
+  if (input) { input.addEventListener('input', fit); if (input.value) fit(); }
+  if (form) form.onsubmit = function(e){ e.preventDefault(); send(); };
+  if (input) input.addEventListener('keydown', function(e){ if (e.key === 'Enter' && !e.shiftKey && window.innerWidth > 700) { e.preventDefault(); send(); } });
 
   // Voice notes (only when speech-to-text is set up on the server).
   if (micBtn) {
@@ -188,6 +222,7 @@ const CHAT_SCRIPT = `
 
 const CHAT_STYLE = `
 #thread{display:flex;flex-direction:column;gap:8px;padding-bottom:150px}
+body:has(#composer.done) #thread{padding-bottom:0}
 .msg{max-width:85%;padding:10px 12px;border-radius:16px;line-height:1.35;word-wrap:break-word}
 .msg.tech{align-self:flex-end;background:#123b5c;color:#fff;border-bottom-right-radius:4px}
 .msg.bot{align-self:flex-start;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08);border-bottom-left-radius:4px}
@@ -196,6 +231,12 @@ const CHAT_STYLE = `
 .msg .button{margin-top:6px}
 #composer{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #e3e6ea;padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
 #composer .inner{max-width:640px;margin:0 auto}
+#composer.done{position:static;margin-top:16px;border:2px solid #1d7a46;border-radius:12px;padding:14px}
+#composer.done .big{display:block;width:100%;margin-top:8px;padding:14px;font-size:17px;text-align:center;box-sizing:border-box}
+.donehead{font-weight:700;color:#11633a;font-size:17px}
+.newreq{margin:0}
+.chatbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
+.chatbar form{margin:0}
 #composer .row{flex-wrap:nowrap}
 #chat-text{flex:1;resize:none;height:44px;max-height:120px}
 #preview img{height:56px;border-radius:6px;margin:0 4px 6px 0}
@@ -215,14 +256,20 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
       page(
         "My requests",
         html`<div id="notify-box" style="display:none"></div>
-          <a class="button big" href="/app/chat">+ Request a part</a>
+          <a class="button big" href="/app/chat/new">+ New request</a>
           <h3>${active.length ? "Active" : ""}</h3>
           ${active.map(requestCard)}
           ${older.length ? html`<h3>Earlier</h3>${older.map(requestCard)}` : ""}
-          ${rows.length === 0 ? html`<p class="muted">No requests yet. Tap "Request a part" and tell the bot what you need.</p>` : ""}`,
+          ${rows.length === 0 ? html`<p class="muted">No requests yet. Tap "New request" and tell the bot what part you need.</p>` : ""}`,
         { person, area: "tech", narrow: true },
       ),
     );
+  });
+
+  // "New request" from the menu or the home screen: a chat that was already sent is closed, one in progress carries on.
+  app.get("/app/chat/new", (c) => {
+    finishSentChat(db, c.get("person"));
+    return c.redirect("/app/chat");
   });
 
   app.get("/app/chat", (c) => {
@@ -231,10 +278,26 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
     const messages = conversation ? chatMessages(db, conversation.id) : [];
     const lastId = messages.at(-1)?.id ?? 0;
     const finished = conversation?.status === "submitted";
+    const sentId = finished && conversation ? chatRequestId(db, conversation.id) : undefined;
+    const sentReq = sentId ? getRequest(db, sentId) : undefined;
+    // Offer each other part as its own request, with the same job so the tech doesn't retype it.
+    const others = (finished ? nextParts(conversation) : []).map((p) => ({
+      part: p,
+      prefill: sentReq?.job_label && !/^(unknown|not given)?$/i.test(sentReq.job_label) ? `${p} for ${sentReq.job_label}` : p,
+    }));
+    const prefill = (c.req.query("text") ?? "").slice(0, 500);
+    const newRequestForm = (label: string, cls: string, text = "") =>
+      html`<form method="post" action="/app/chat/reset" class="newreq"><input type="hidden" name="prefill" value="${text}" /><button class="${cls}">${label}</button></form>`;
     return c.html(
       page(
-        "Request a part",
-        html`<div id="thread" data-last="${lastId}">
+        finished ? `Request #${sentId ? requestCode(sentId) : ""} sent` : "New request",
+        html`${finished
+            ? ""
+            : html`<div class="chatbar">
+                <span class="muted">One part per request.${messages.length ? "" : " Each new part gets its own chat."}</span>
+                <form id="startover" method="post" action="/app/chat/reset" ${messages.length ? "" : "hidden"} onsubmit="return confirm('Start over? This chat hasn\'t been sent yet and will be cleared.')"><button class="light small">Start over</button></form>
+              </div>`}
+          <div id="thread" data-last="${lastId}">
             <div class="msg bot">${GREETING}</div>
             ${messages.map((m) => {
               const j = messageJson(m);
@@ -245,22 +308,31 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
               </div>`;
             })}
           </div>
-          <div id="composer">
-            <div class="inner">
-              ${finished
-                ? html`<form method="post" action="/app/chat/reset" style="margin-bottom:6px"><button class="light small">Start a new request</button></form>`
-                : messages.length
-                  ? html`<form method="post" action="/app/chat/reset" style="margin-bottom:6px"><button class="light small">Start over</button></form>`
-                  : ""}
-              <div id="preview"></div>
-              <form id="chat-form" class="row">
-                <label class="iconbtn" title="Add photo">📷<input id="chat-photo" type="file" accept="image/*" multiple hidden /></label>
-                ${transcriptionEnabled() || deps.transcribeFn ? html`<button type="button" id="mic" class="iconbtn light" title="Voice note">🎤</button>` : ""}
-                <textarea id="chat-text" placeholder="Part and specs…" rows="1"></textarea>
-                <button id="send" class="iconbtn">Send</button>
-              </form>
-            </div>
-          </div>
+          ${finished
+            ? html`<div id="composer" class="done">
+                <div class="inner">
+                  <div class="donehead">✓ Request${sentId ? ` #${requestCode(sentId)}` : ""} sent. This chat is finished.</div>
+                  <div class="muted">Approval news still shows up here and on the request page. For another part, start a new request.</div>
+                  <div id="unsent" hidden>
+                    <div class="muted" style="margin-top:8px">Not sent (this chat was already finished): <strong id="unsent-text"></strong></div>
+                    ${newRequestForm("+ New request with this message", "green big", "")}
+                  </div>
+                  ${others.map((o) => newRequestForm(`+ New request: ${o.part}`, "green big", o.prefill))}
+                  ${newRequestForm(others.length ? "+ New request for another part" : "+ New request", others.length ? "light big" : "green big")}
+                  ${sentId ? html`<a class="button light big" href="/app/requests/${sentId}">Open request #${requestCode(sentId)}</a>` : ""}
+                </div>
+              </div>`
+            : html`<div id="composer">
+                <div class="inner">
+                  <div id="preview"></div>
+                  <form id="chat-form" class="row">
+                    <label class="iconbtn" title="Add photo">📷<input id="chat-photo" type="file" accept="image/*" multiple hidden /></label>
+                    ${transcriptionEnabled() || deps.transcribeFn ? html`<button type="button" id="mic" class="iconbtn light" title="Voice note">🎤</button>` : ""}
+                    <textarea id="chat-text" placeholder="Part and specs…" rows="1">${prefill}</textarea>
+                    <button id="send" class="iconbtn">Send</button>
+                  </form>
+                </div>
+              </div>`}
           <script>${raw(CHAT_SCRIPT)}</script>`,
         { person, area: "tech", narrow: true, head: html`<style>${raw(CHAT_STYLE)}</style>` },
       ),
@@ -282,7 +354,7 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
     if (!text.trim() && media.length === 0) return c.json({ error: "Empty message" }, 400);
     if (form.lat !== undefined) saveLocation(db, person.id, Number(form.lat), Number(form.lng), Number(form.accuracy));
     const result = await sendChatMessage(deps, person, { text, media });
-    return c.json({ messages: result.messages.map(messageJson), requestId: result.requestId ?? null });
+    return c.json({ messages: result.messages.map(messageJson), requestId: result.requestId ?? null, closed: result.closed ?? false });
   });
 
   app.get("/app/chat/messages", (c) => {
@@ -293,9 +365,11 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
     return c.json({ messages: messages.map(messageJson) });
   });
 
-  app.post("/app/chat/reset", (c) => {
+  app.post("/app/chat/reset", async (c) => {
     resetChat(db, c.get("person"));
-    return c.redirect("/app/chat");
+    const form = await c.req.parseBody();
+    const prefill = typeof form.prefill === "string" ? form.prefill.trim().slice(0, 500) : "";
+    return c.redirect(prefill ? `/app/chat?text=${encodeURIComponent(prefill)}` : "/app/chat");
   });
 
   app.get("/app/requests/:id{[0-9]+}", (c) => {
