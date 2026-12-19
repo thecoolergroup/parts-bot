@@ -69,6 +69,16 @@ function fakeSupplier() {
     c.html(frame(`<form action="/shop"><label for="country">Country</label><select id="country" name="country"><option>Canada</option><option>United States</option></select>
       <label><input type="checkbox" name="agree"> I accept the terms and conditions</label><button>Continue</button></form>`)),
   );
+  // Like Lennox: a long page with huge menus, and a location pop-up added at the very end, covering the page.
+  site.get("/big", (c) => {
+    const menu = Array.from({ length: 400 }, (_, i) => `<a href="/cat/${i}">Category ${i} heating and cooling parts</a>`).join(" ");
+    return c.html(frame(`<form action="/search"><input name="q" type="search" placeholder="Search parts"></form><div>${menu}</div>
+      <div id="loc" style="position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:1000;display:flex;align-items:center;justify-content:center">
+        <div style="background:#fff;padding:20px;width:400px"><p>Choose your location</p>
+          <select id="where" aria-label="Location"><option>Canada</option><option>United States</option></select>
+          <button type="button" onclick="if(document.getElementById('where').value==='United States')document.getElementById('loc').remove()">Continue</button>
+        </div></div>`));
+  });
   // Same server, but reached by a different host name: a "different website".
   site.get("/other-login", (c) => c.redirect(`http://localhost:${port}/signin`));
   let port = 0;
@@ -268,6 +278,35 @@ describe("website check", () => {
     const res = await save("Click Sign In, then accept any terms and conditions");
     expect(decodeURIComponent(res.headers.get("location")!)).toContain("follow the new sign-in steps");
     expect(getSupplyHouse(db, houseId)!.browser_tips).toBe("");
+  });
+
+  it("reads a pop-up first on a long page, and won't type behind it", async () => {
+    const model = scriptedBrowsing([
+      () => ({ name: "go_to", input: { url: "/big" } }),
+      (p) => {
+        // The pop-up comes first, even though it's at the end of a page far longer than what is read.
+        expect(p.indexOf("POP-UP OPEN ON TOP OF THE PAGE")).toBeLessThan(200);
+        expect(p).toMatch(/Choose your location[\s\S]*dropdown "Location"[\s\S]*button "Continue"[\s\S]*END OF POP-UP/);
+        // Trying to search first is refused with the reason.
+        return { name: "type_text", input: { element: ref(p, /\[(\d+)\] search box/), text: "GEN 3729" } };
+      },
+      (p) => {
+        expect(p).toContain("Something is covering that box, probably a pop-up");
+        return { name: "choose_option", input: { element: ref(p, /\[(\d+)\] dropdown "Location"/), option: "United States" } };
+      },
+      (p) => ({ name: "click", input: { element: ref(p, /\[(\d+)\] button "Continue"/) } }),
+      (p) => {
+        expect(p).not.toContain("POP-UP OPEN");
+        return { name: "type_text", input: { element: ref(p, /\[(\d+)\] search box/), text: "GEN 3729", press_enter: true } };
+      },
+      (p) => {
+        expect(p).toContain("Results for GEN 3729");
+        return { name: "give_up", input: { reason: "test done" } };
+      },
+    ]);
+    const outcome = await check(model.createMessage);
+    expect(outcome.error).toBe("test done");
+    expect(outcome.steps.map((s) => s.action)).toEqual(["open", "open", "type_text failed", "choose", "click", "type", "gave up"]);
   });
 
   it("won't type the password on a different website", async () => {

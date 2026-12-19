@@ -78,6 +78,7 @@ function readFrame(prefix: string): string {
     return el.hasAttribute("onclick");
   };
 
+  const skip = new Set<Element>();
   const walk = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       line += ` ${node.textContent ?? ""}`;
@@ -86,6 +87,7 @@ function readFrame(prefix: string): string {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node as HTMLElement;
     if (SKIP.test(el.tagName)) return;
+    if (skip.has(el)) return; // already read as a pop-up
     if (!visible(el)) return;
     const block = BLOCK.test(el.tagName) || el.tagName === "TD" || el.tagName === "TH";
     if (block && el.tagName !== "TD" && el.tagName !== "TH") flush();
@@ -105,6 +107,42 @@ function readFrame(prefix: string): string {
     if (el.tagName === "TD" || el.tagName === "TH") line += " | ";
     else if (block) flush();
   };
+  // Pop-ups on top of the page (location pickers, terms, cookie walls) are usually added at the end of the
+  // page, so on a long page they could be cut off. Find them and read them first.
+  const popups: HTMLElement[] = [];
+  const consider = (el: Element | null) => {
+    if (!(el instanceof HTMLElement) || !visible(el)) return;
+    if (popups.some((p) => p === el || p.contains(el))) return;
+    for (let i = popups.length - 1; i >= 0; i--) if (el.contains(popups[i])) popups.splice(i, 1);
+    popups.push(el);
+  };
+  document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]').forEach(consider);
+  // Also a fixed layer over the middle of the screen with something to click or fill.
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  for (const y of [0.5, 0.35, 0.65]) {
+    let el = document.elementFromPoint(vw / 2, vh * y) as HTMLElement | null;
+    while (el && el !== document.body && el !== document.documentElement) {
+      const st = getComputedStyle(el);
+      if (st.position === "fixed" || (st.position === "absolute" && Number(st.zIndex) >= 100)) {
+        const r = el.getBoundingClientRect();
+        const big = r.width >= vw * 0.3 && r.height >= vh * 0.2;
+        const controls = el.querySelector('button, a[href], input:not([type="hidden"]), select, [role="button"], [role="combobox"]');
+        if (big && controls) consider(el);
+        break;
+      }
+      el = el.parentElement;
+    }
+  }
+  if (popups.length) {
+    lines.push("=== POP-UP OPEN ON TOP OF THE PAGE. Deal with it first: the page behind can't be used until it's closed ===");
+    for (const p of popups) {
+      walk(p);
+      flush();
+      skip.add(p);
+    }
+    lines.push("=== END OF POP-UP. The page behind it: ===");
+  }
   if (document.body) walk(document.body);
   flush();
   return lines.join("\n");
