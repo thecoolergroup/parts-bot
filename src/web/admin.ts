@@ -42,7 +42,7 @@ import {
 } from "../verification.js";
 import { type WarrantyResult, formatDate } from "../warranty.js";
 import { createSigninLink, endAllSessions, signedInDevices } from "./auth.js";
-import { type Body, checkbox, flash, liveUpdateScript, localTime, optionsBlock, page, partBlock, statusPill, timelineBlock, warrantyBlock } from "./layout.js";
+import { type Body, checkbox, decisionBanner, flash, liveUpdateScript, localTime, optionsBlock, page, partBlock, statusPill, timelineBlock, warrantyBlock } from "./layout.js";
 import type { AppEnv } from "./tech.js";
 
 export interface AdminDeps {
@@ -63,15 +63,57 @@ const prettyList = (value: string) => value.replace(/_/g, " ").replace(/\s*,\s*/
 
 const mediaUrl = (file: string) => `/media/${encodeURIComponent(file)}`;
 
-function decisionForm(req: PartsRequest): Body {
+function decisionForm(req: PartsRequest, houses: SupplyHouse[]): Body {
+  const options = requestOptions(req);
+  // Suggestions for "go to": the request's suppliers first, then every other supply house.
+  const names = [...new Set([...options.map((o) => (o.branch ? `${o.name} (${o.branch})` : o.name)), ...houses.map((h) => (h.branch ? `${h.name} (${h.branch})` : h.name))])];
   return html`<div class="card">
     <h2>Approve?</h2>
     <form method="post" action="/admin/requests/${req.id}/decide">
-      <label>Note for the technician (optional)<br /><textarea name="note" rows="2" placeholder="e.g. Get the Titan Pro instead"></textarea></label>
+      <label>Note for the technician (optional)<br /><textarea name="note" rows="2" placeholder="e.g. Use the account under the job name"></textarea></label>
       <div class="row" style="margin-top:8px">
         <button class="green" name="decision" value="approved">Approve</button>
-        <button class="red" name="decision" value="denied">Deny</button>
       </div>
+      <h3 style="margin:18px 0 6px">Not approving?</h3>
+      <p class="muted" style="margin-top:0">Tell the technician where to go instead. This is required to deny.</p>
+      <label>Go to instead (supply house or address)<br /><input style="display:block;width:100%;box-sizing:border-box;margin-bottom:10px" name="go_to" list="go-to-${req.id}" placeholder="e.g. Johnstone Supply (Dania Beach)" autocomplete="off" /></label>
+      <datalist id="go-to-${req.id}">${names.map((n) => html`<option value="${n}"></option>`)}</datalist>
+      <label>Part to get instead (leave blank for the same part)<br /><input style="display:block;width:100%;box-sizing:border-box" name="deny_part" placeholder="e.g. Titan Pro 45/5 MFD 440V" autocomplete="off" /></label>
+      <div class="row" style="margin-top:8px">
+        <button class="red" name="decision" value="denied">Deny and send the tech there</button>
+      </div>
+    </form>
+  </div>`;
+}
+
+/** "every 5 minutes 3 times, then every 10 minutes 3 times" */
+export function describeSchedule(schedule: number[]): string {
+  const runs: Array<[number, number]> = [];
+  for (const m of schedule) {
+    const last = runs.at(-1);
+    if (last && last[0] === m) last[1]++;
+    else runs.push([m, 1]);
+  }
+  return runs.map(([m, n]) => `every ${m} minute${m === 1 ? "" : "s"} ${n === 1 ? "once" : `${n} times`}`).join(", then ");
+}
+
+function remindersCard(req: PartsRequest): Body {
+  const schedule = config.approvals.reminderSchedule;
+  const left = Math.max(0, schedule.length - req.reminders_sent);
+  const nextIn = schedule[req.reminders_sent];
+  return html`<div class="card">
+    <div class="item-head">
+      <h2 style="margin:0">Reminders</h2>
+      <span class="pill ${req.reminders_off || left === 0 ? "not_covered" : "covered"}">${req.reminders_off ? "Off" : left === 0 ? "Done" : "On"}</span>
+    </div>
+    <p class="muted">${req.reminders_off
+      ? "Approvers won't be reminded about this request."
+      : left > 0
+        ? `Approvers are reminded ${describeSchedule(schedule)}, then reminders stop. ${req.reminders_sent} of ${schedule.length} sent; next one ${nextIn} minutes after the ${req.reminders_sent ? "last reminder" : "request came in"}.`
+        : `All ${schedule.length} reminders have been sent. No more will go out.`}</p>
+    <form method="post" action="/admin/requests/${req.id}/reminders">
+      <input type="hidden" name="off" value="${req.reminders_off ? "0" : "1"}" />
+      <button class="light small">${req.reminders_off ? "Turn reminders on" : "Turn reminders off"}</button>
     </form>
   </div>`;
 }
@@ -93,8 +135,10 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
         `Request #${requestCode(req.id)}`,
         html`${flash(c.req.query("msg"))}
           <div id="notify-box" style="display:none"></div>
+          ${decisionBanner(req, decidedBy, activeApprovers(db))}
           ${partBlock(req, mediaUrl)}
-          ${req.status === "pending" ? decisionForm(req) : ""}
+          ${req.status === "pending" ? decisionForm(req, listSupplyHouses(db)) : ""}
+          ${req.status === "pending" ? remindersCard(req) : ""}
           ${warrantyBlock(req)}
           ${optionsBlock(req, checks)}
           ${timelineBlock(req, tech, decidedBy, activeApprovers(db))}
@@ -104,13 +148,26 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
     );
   });
 
+  app.post("/admin/requests/:id{[0-9]+}/reminders", async (c) => {
+    const id = Number(c.req.param("id"));
+    const off = (await c.req.parseBody()).off === "1" ? 1 : 0;
+    db.prepare("UPDATE requests SET reminders_off = ? WHERE id = ?").run(off, id);
+    audit(db, c.get("person").name, off ? "reminders_off" : "reminders_on", `#${requestCode(id)}`);
+    return c.redirect(`/admin/requests/${id}?msg=${encodeURIComponent(off ? "Reminders turned off for this request." : "Reminders turned on for this request.")}`);
+  });
+
   app.post("/admin/requests/:id{[0-9]+}/decide", async (c) => {
     const id = Number(c.req.param("id"));
     const form = await c.req.parseBody();
-    const result = await decide(deps, id, c.get("person"), form.decision === "approved" ? "approved" : "denied", String(form.note ?? ""));
+    const result = await decide(deps, id, c.get("person"), form.decision === "approved" ? "approved" : "denied", String(form.note ?? ""), {
+      goTo: String(form.go_to ?? ""),
+      part: String(form.deny_part ?? ""),
+    });
     const msg =
       result === "already_decided"
         ? "Someone else already handled this request."
+        : result === "needs_go_to"
+          ? "To deny, write where the technician should go instead."
         : result === "ok"
           ? `Request #${requestCode(id)} ${form.decision === "approved" ? "approved" : "denied"}. The technician has been notified.`
           : "";
@@ -164,28 +221,54 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
       if (id && getRequest(db, id)) return c.redirect(`/admin/requests/${id}`);
       return c.redirect(`/admin/?msg=${encodeURIComponent(`No request numbered ${find.trim() || "(blank)"}.`)}`);
     }
+    // Filters: status, technician, date range (shop time) and request number. They combine.
+    const techId = Number(c.req.query("tech") ?? 0) || 0;
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(c.req.query("from") ?? "") ? c.req.query("from")! : "";
+    const to = /^\d{4}-\d{2}-\d{2}$/.test(c.req.query("to") ?? "") ? c.req.query("to")! : "";
+    const number = (c.req.query("number") ?? "").trim();
+    const where: string[] = [];
+    const args: Array<string | number> = [];
+    if (status) (where.push("r.status = ?"), args.push(status));
+    if (techId) (where.push("r.tech_id = ?"), args.push(techId));
+    if (from) (where.push("r.created_at >= ?"), args.push(utcOfLocalMidnight(from, 0)));
+    if (to) (where.push("r.created_at < ?"), args.push(utcOfLocalMidnight(to, 1)));
+    if (number) (where.push("r.id = ?"), args.push(requestIdFromCode(number) ?? -1));
     const rows = db
       .prepare(
-        `SELECT r.*, p.name AS tech_name FROM requests r JOIN people p ON p.id = r.tech_id
-         ${status ? "WHERE r.status = ?" : ""} ORDER BY r.id DESC LIMIT 200`,
+        `SELECT r.*, p.name AS tech_name, d.name AS decided_by_name FROM requests r JOIN people p ON p.id = r.tech_id
+         LEFT JOIN people d ON d.id = r.decided_by
+         ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY r.id DESC LIMIT 300`,
       )
-      .all(...(status ? [status] : [])) as Array<PartsRequest & { tech_name: string }>;
-    const filters = ["", "pending", "approved", "denied", "direct", "cancelled"];
+      .all(...args) as Array<PartsRequest & { tech_name: string; decided_by_name: string | null }>;
+    const techs = db
+      .prepare("SELECT DISTINCT p.id, p.name FROM people p WHERE p.is_tech = 1 OR p.id IN (SELECT tech_id FROM requests) ORDER BY p.name")
+      .all() as Array<{ id: number; name: string }>;
+    const statuses: Array<[string, string]> = [
+      ["", "All"],
+      ["pending", "Waiting for approval"],
+      ["approved", "Approved"],
+      ["denied", "Not approved"],
+      ["direct", "Ready (no approval needed)"],
+      ["cancelled", "Cancelled"],
+    ];
+    const filtered = !!(status || techId || from || to || number);
     return c.html(
       page(
         "Requests",
         html`<div id="notify-box" style="display:none"></div>
           ${flash(c.req.query("msg"))}
           <div class="card">
-          <form class="row" method="get" action="/admin/" style="margin-bottom:8px">
-            <input type="text" name="find" inputmode="numeric" placeholder="Request # (e.g. 00012)" style="flex:1;min-width:0" />
-            <button>Find</button>
+          <form method="get" action="/admin/" class="filters">
+            <label>Status<br /><select name="status">${statuses.map(([v, l]) => html`<option value="${v}" ${v === status ? "selected" : ""}>${l}</option>`)}</select></label>
+            <label>Tech<br /><select name="tech"><option value="">All techs</option>${techs.map((t) => html`<option value="${t.id}" ${t.id === techId ? "selected" : ""}>${t.name}</option>`)}</select></label>
+            <label>From<br /><input type="date" name="from" value="${from}" /></label>
+            <label>To<br /><input type="date" name="to" value="${to}" /></label>
+            <label>Request #<br /><input type="text" name="number" inputmode="numeric" value="${number}" placeholder="e.g. 00012" /></label>
+            <div class="row" style="align-items:end"><button>Filter</button>${filtered ? html`<a href="/admin/">Clear</a>` : ""}</div>
           </form>
-          <div class="row">
-            ${filters.map((f) => html`<a href="/admin/?status=${f}">${f ? html`${statusPill(f)}` : "All"}</a>`)}
-          </div>
+          <p class="muted">${rows.length === 300 ? "Showing the latest 300." : `${rows.length} request${rows.length === 1 ? "" : "s"}.`}</p>
           <table class="stack">
-            <tr><th class="stack-title"></th><th>#</th><th>When</th><th>Tech</th><th>Job</th><th>Part</th><th>Warranty</th><th>Best supplier</th><th>Status</th></tr>
+            <tr><th class="stack-title"></th><th>#</th><th>When</th><th>Tech</th><th>Job</th><th>Part</th><th>Warranty</th><th>Best supplier</th><th>Status</th><th>Decided by</th></tr>
             ${rows.map((r) => {
               const w = JSON.parse(r.warranty_json) as WarrantyResult;
               return html`<tr>
@@ -198,6 +281,7 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
                 <td data-label="Warranty">Parts: ${(w.parts?.status ?? "").replace("_", " ")} · Labor: ${(w.labor?.status ?? "").replace("_", " ")}</td>
                 <td data-label="Best supplier">${requestOptions(r)[0]?.name ?? ""}</td>
                 <td class="wide-only">${statusPill(r.status)}</td>
+                <td data-label="Decided by">${r.decided_by_name ?? (r.status === "pending" ? "Waiting" : "—")}</td>
               </tr>`;
             })}
           </table>
@@ -671,4 +755,18 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
     }
   });
 
+}
+
+/** UTC "YYYY-MM-DD HH:MM:SS" of local midnight (shop time zone) on `day` + `addDays`, to compare with created_at. */
+export function utcOfLocalMidnight(day: string, addDays: number): string {
+  const [y, m, d] = day.split("-").map(Number);
+  const guess = Date.UTC(y, m - 1, d + addDays);
+  // Offset of the shop time zone at that moment (e.g. -4h or -5h for Florida).
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: config.timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(guess));
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  const asLocal = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+  const utc = guess - (asLocal - guess);
+  return new Date(utc).toISOString().slice(0, 19).replace("T", " ");
 }

@@ -35,6 +35,7 @@ button.green{background:#1d7a46}button.red{background:#b02a37}button.small,.butt
 button.light,.button.light{background:#e7edf3;color:#123b5c}
 .big{display:block;width:100%;text-align:center;padding:16px;font-size:18px;font-weight:600}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.muted{color:#5b6575;font-size:14px}
+.filters{display:grid;grid-template-columns:1fr 1fr;gap:10px 12px;align-items:end}.filters label{margin:0}.filters select,.filters input{width:100%;box-sizing:border-box}@media(min-width:760px){.filters{grid-template-columns:repeat(5,1fr) auto}}
 .photos img{max-width:160px;max-height:160px;border-radius:8px;margin:4px;object-fit:cover}
 .note{overflow-wrap:anywhere;background:#eef4fa;border-left:4px solid #123b5c;padding:8px 12px;margin:8px 0;border-radius:4px}
 .warn{overflow-wrap:anywhere;background:#fff3cd;border-left:4px solid #b88700;padding:8px 12px;margin:8px 0;border-radius:4px}
@@ -368,6 +369,46 @@ export function liveUpdateScript(req: PartsRequest, checks: PriceCheck[]): Body 
   </script>`;
 }
 
+/** Big line at the top of a request: who approved it (or who it's waiting on). */
+/** "Go to X instead · get Y" for a request that wasn't approved. */
+export function insteadBlock(req: PartsRequest): Body {
+  if (!req.deny_go_to) return html``;
+  const map = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(req.deny_go_to)}`;
+  return html`<div style="margin-top:8px;font-size:16px;color:#1f2430">
+    <div>👉 <strong>Go to:</strong> ${req.deny_go_to} · <a href="${map}" target="_blank" rel="noopener">📍 Map</a></div>
+    <div><strong>Get:</strong> ${req.deny_part || html`the same part (${req.part_description})`}</div>
+  </div>`;
+}
+
+export function decisionBanner(req: PartsRequest, decidedBy: Person | undefined, approvers: Person[]): Body {
+  const when = localTime(req.decided_at);
+  const note = req.decision_note ? html`<div style="margin-top:6px">Note: ${req.decision_note}</div>` : "";
+  const box = (bg: string, fg: string, body: Body) =>
+    html`<div class="card" style="background:${bg};color:${fg};border:2px solid ${fg}33"><div style="font-size:18px">${body}</div>${note}</div>`;
+  switch (req.status) {
+    case "approved":
+      return box("#e7f3ec", "#11633a", html`✓ <strong>Approved by ${decidedBy?.name ?? "the office"}</strong> <span style="font-size:14px">· ${when}</span>`);
+    case "denied":
+      return box(
+        "#fbe9eb",
+        "#842029",
+        html`✗ <strong>Not approved by ${decidedBy?.name ?? "the office"}</strong> <span style="font-size:14px">· ${when}</span>${insteadBlock(req)}`,
+      );
+    case "pending":
+      return box(
+        "#fff8e1",
+        "#7a5600",
+        html`⏳ <strong>Waiting for approval</strong> <span style="font-size:14px">from ${approvers.length ? approvers.map((a) => a.name).join(" or ") : "the office"}</span>`,
+      );
+    case "direct":
+      return box("#e7f3ec", "#11633a", html`✓ <strong>No approval needed</strong> <span style="font-size:14px">· go ahead</span>`);
+    case "cancelled":
+      return box("#eceef1", "#3b4350", html`<strong>Cancelled</strong> <span style="font-size:14px">· ${when}</span>`);
+    default:
+      return html``;
+  }
+}
+
 export function timelineBlock(req: PartsRequest, tech: Person | undefined, decidedBy: Person | undefined, approvers: Person[]): Body {
   const w = JSON.parse(req.warranty_json) as WarrantyResult;
   const options = requestOptions(req);
@@ -397,6 +438,8 @@ export function timelineBlock(req: PartsRequest, tech: Person | undefined, decid
           ? html`<div class="note">${req.decision_note}</div>`
           : ""}</li>`,
     );
+    if (req.deny_go_to)
+      steps.push(html`<li class="now"><strong>Pick up instead</strong><br /><span class="when">${req.deny_part || "Same part"} at ${req.deny_go_to}</span></li>`);
   } else if (req.status === "cancelled") {
     steps.push(html`<li class="bad"><strong>Cancelled</strong><br /><span class="when">${localTime(req.decided_at)}</span></li>`);
   }

@@ -5,7 +5,7 @@ import { sendChatMessage } from "../src/chat.js";
 import { type DB, type Person, getPerson, openDb } from "../src/db.js";
 import { saveMedia } from "../src/media.js";
 import { upsertCoverage } from "../src/quickbooks/sync.js";
-import { requestOptions, sendReminders } from "../src/requests.js";
+import { decide, requestOptions, sendReminders } from "../src/requests.js";
 import { createApp } from "../src/web/app.js";
 import { createSigninLink } from "../src/web/auth.js";
 import { form, recordingNotifier, signedIn } from "./helpers.js";
@@ -168,6 +168,27 @@ describe("approval toggles and reminders", () => {
     expect(statusTexts().at(-1)).toContain("Still waiting");
     expect(await sendReminders({ db, notifier: notes.notifier, now: later })).toBe(0); // not again right away
   });
+
+  it("reminds 3 times 5 minutes apart, then 3 times 10 minutes apart, then stops", async () => {
+    const { createMessage } = scripted([[toolUse("t1", "submit_parts_request", submission(""))]]);
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage }, mike, { text: "cap", media: [] });
+    const start = Date.parse(`${(db.prepare("SELECT created_at FROM requests").get() as { created_at: string }).created_at.replace(" ", "T")}Z`);
+    const at = (min: number) => new Date(start + min * 60_000);
+    const sentAt: number[] = [];
+    for (let min = 0; min <= 90; min++) if ((await sendReminders({ db, notifier: notes.notifier, now: at(min) })) > 0) sentAt.push(min);
+    expect(sentAt).toEqual([5, 10, 15, 25, 35, 45]);
+  });
+
+  it("stops reminding when turned off for that request, or once decided", async () => {
+    const { createMessage } = scripted([[toolUse("t1", "submit_parts_request", submission(""))]]);
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage }, mike, { text: "cap", media: [] });
+    const later = new Date(Date.now() + 60 * 60_000);
+    db.prepare("UPDATE requests SET reminders_off = 1").run();
+    expect(await sendReminders({ db, notifier: notes.notifier, now: later })).toBe(0);
+    db.prepare("UPDATE requests SET reminders_off = 0").run();
+    expect(await decide({ db, notifier: notes.notifier }, 1, dan, "denied", "", { goTo: "Gemaire Distributors" })).toBe("ok");
+    expect(await sendReminders({ db, notifier: notes.notifier, now: later })).toBe(0);
+  });
 });
 
 describe("web app", () => {
@@ -278,6 +299,50 @@ describe("web app", () => {
     // A second answer doesn't change it.
     const again = await asDan("/admin/requests/1/decide", form({ decision: "denied" }));
     expect(decodeURIComponent(again.headers.get("location")!)).toContain("already handled");
+  });
+
+  it("filters requests, toggles reminders, and shows who decided and where to go instead", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    await submitOne(app);
+    const asDan = await signedIn(app, db, dan.id);
+    const asMike = await signedIn(app, db, mike.id);
+
+    // Reminders: off, then on again.
+    const page = await (await asDan("/admin/requests/1")).text();
+    expect(page).toContain("every 5 minutes 3 times, then every 10 minutes 3 times");
+    await asDan("/admin/requests/1/reminders", form({ off: "1" }));
+    expect((db.prepare("SELECT reminders_off FROM requests").get() as { reminders_off: number }).reminders_off).toBe(1);
+    expect(await (await asDan("/admin/requests/1")).text()).toContain("Turn reminders on");
+    await asDan("/admin/requests/1/reminders", form({ off: "0" }));
+    expect((db.prepare("SELECT reminders_off FROM requests").get() as { reminders_off: number }).reminders_off).toBe(0);
+
+    // Denying needs a place to go.
+    const noPlace = await asDan("/admin/requests/1/decide", form({ decision: "denied" }));
+    expect(decodeURIComponent(noPlace.headers.get("location")!)).toContain("where the technician should go");
+    expect((db.prepare("SELECT status FROM requests").get() as { status: string }).status).toBe("pending");
+    await asDan("/admin/requests/1/decide", form({ decision: "denied", go_to: "Gemaire Distributors", deny_part: "Genteq 3729" }));
+
+    for (const text of [await (await asMike("/app/requests/1")).text(), await (await asDan("/admin/requests/1")).text()]) {
+      expect(text).toContain("Not approved by Dan");
+      expect(text).toContain("Gemaire Distributors");
+      expect(text).toContain("Genteq 3729");
+    }
+    const news = await (await asMike("/app/chat/messages?after=0")).json();
+    expect(news.messages.at(-1).text).toContain("Go to Gemaire Distributors instead and get Genteq 3729");
+    expect(notes.to("Mike").at(-1)!.body).toContain("Gemaire Distributors");
+
+    // Filters: status, tech, date, number.
+    const list = async (q: string) => await (await asDan(`/admin/?${q}`)).text();
+    expect(await list("status=denied")).toContain("/admin/requests/1");
+    expect(await list("status=approved")).not.toContain("/admin/requests/1");
+    expect(await list(`tech=${mike.id}`)).toContain("/admin/requests/1");
+    expect(await list(`tech=${dan.id}`)).not.toContain("/admin/requests/1");
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+    expect(await list(`from=${today}&to=${today}`)).toContain("/admin/requests/1");
+    expect(await list("to=2020-01-01")).not.toContain("/admin/requests/1");
+    expect(await list("number=00000")).toContain("/admin/requests/1");
+    expect(await list("number=00007")).not.toContain("/admin/requests/1");
+    expect(await list("")).toContain("Decided by");
   });
 
   it("keeps technicians to their own requests and photos", async () => {

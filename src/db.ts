@@ -136,6 +136,9 @@ export interface PartsRequest {
   decided_at: string | null;
   reminders_sent: number;
   last_reminder_at: string | null;
+  reminders_off?: number; // 1 = an admin turned approval reminders off for this request
+  deny_go_to?: string; // when not approved: where the tech should go instead
+  deny_part?: string; // when not approved: the part to get instead ('' = the same part)
   created_at: string;
   options_json: string; // SupplyOption[]
   alternatives_json: string; // PartAlternative[]
@@ -413,6 +416,9 @@ function migrate(db: DB): void {
   addColumn("supply_houses", "geo_lng", "REAL");
   addColumn("supply_houses", "geo_label", "TEXT NOT NULL DEFAULT ''");
   addColumn("requests", "drive_json", "TEXT NOT NULL DEFAULT ''");
+  addColumn("requests", "reminders_off", "INTEGER NOT NULL DEFAULT 0");
+  addColumn("requests", "deny_go_to", "TEXT NOT NULL DEFAULT ''");
+  addColumn("requests", "deny_part", "TEXT NOT NULL DEFAULT ''");
   addColumn("people", "last_lat", "REAL");
   addColumn("people", "last_lng", "REAL");
   addColumn("people", "last_location_accuracy", "REAL");

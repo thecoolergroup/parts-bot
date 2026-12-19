@@ -57,8 +57,11 @@ export const config = {
   },
 
   approvals: {
-    reminderMinutes: Number(env("APPROVAL_REMINDER_MINUTES", "15")),
-    maxReminders: Number(env("APPROVAL_MAX_REMINDERS", "3")),
+    // Minutes to wait before each reminder: 3 reminders 5 minutes apart, then 3 more 10 minutes apart, then stop.
+    reminderSchedule: env("APPROVAL_REMINDER_SCHEDULE", "5,5,5,10,10,10")
+      .split(",")
+      .map((m) => Number(m.trim()))
+      .filter((m) => m > 0),
   },
 
   // A chat with no new message for this long starts fresh next time.

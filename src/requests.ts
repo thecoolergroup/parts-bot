@@ -327,7 +327,7 @@ export async function createRequest(
 
 // ---------- Decisions ----------
 
-export type DecisionResult = "ok" | "not_found" | "already_decided" | "not_allowed";
+export type DecisionResult = "ok" | "not_found" | "already_decided" | "not_allowed" | "needs_go_to";
 
 export async function decide(
   ctx: RequestContext,
@@ -335,33 +335,42 @@ export async function decide(
   admin: Person,
   decision: "approved" | "denied",
   note = "",
+  instead: { goTo?: string; part?: string } = {},
 ): Promise<DecisionResult> {
   const { db } = ctx;
   if (!admin.is_admin || !admin.active) return "not_allowed";
   const req = getRequest(db, requestId);
   if (!req) return "not_found";
+  const goTo = decision === "denied" ? (instead.goTo ?? "").trim() : "";
+  const part = decision === "denied" ? (instead.part ?? "").trim() : "";
+  if (req.status !== "pending") return "already_decided";
+  // Not approving means telling the technician where to go instead.
+  if (decision === "denied" && !goTo) return "needs_go_to";
 
   // Only the first decision counts.
   const changed = db
-    .prepare("UPDATE requests SET status = ?, decided_by = ?, decision_note = ?, decided_at = datetime('now') WHERE id = ? AND status = 'pending'")
-    .run(decision, admin.id, note.trim(), requestId).changes;
+    .prepare(
+      "UPDATE requests SET status = ?, decided_by = ?, decision_note = ?, deny_go_to = ?, deny_part = ?, decided_at = datetime('now') WHERE id = ? AND status = 'pending'",
+    )
+    .run(decision, admin.id, note.trim(), goTo, part, requestId).changes;
   if (changed === 0) return "already_decided";
-  audit(db, admin.name, `request_${decision}`, `#${requestCode(requestId)}${note ? `: ${note}` : ""}`);
+  audit(db, admin.name, `request_${decision}`, `#${requestCode(requestId)}${goTo ? ` go to ${goTo}` : ""}${part ? `, part ${part}` : ""}${note ? `: ${note}` : ""}`);
 
   const updated = getRequest(db, requestId)!;
   const noteText = note.trim() ? ` Note: ${note.trim()}` : "";
+  const insteadText = goTo ? ` Go to ${goTo} instead and get ${part || "the same part"}.` : "";
   addStatusMessage(
     db,
     updated,
     decision === "approved"
       ? `Request #${requestCode(requestId)} APPROVED by ${admin.name}. Go ahead.${noteText}`
-      : `Request #${requestCode(requestId)} NOT APPROVED by ${admin.name}.${noteText}`,
+      : `Request #${requestCode(requestId)} NOT APPROVED by ${admin.name}.${insteadText}${noteText}`,
   );
   const tech = getPerson(db, req.tech_id);
   if (tech) {
     await ctx.notifier.notify(tech, {
       title: decision === "approved" ? `Approved: #${requestCode(requestId)}` : `Not approved: #${requestCode(requestId)}`,
-      body: `${updated.part_description} (${admin.name})${noteText}`,
+      body: decision === "approved" ? `${updated.part_description} (${admin.name})${noteText}` : `${admin.name}:${insteadText}${noteText}`,
       url: techUrl(requestId),
     });
   }
@@ -384,12 +393,13 @@ export async function cancelRequest(ctx: RequestContext, requestId: number, tech
 export async function sendReminders(ctx: RequestContext): Promise<number> {
   const { db } = ctx;
   const now = (ctx.now ?? new Date()).getTime();
-  const waitMs = config.approvals.reminderMinutes * 60_000;
-  const pending = db.prepare("SELECT * FROM requests WHERE status = 'pending' AND reminders_sent < ?").all(config.approvals.maxReminders) as PartsRequest[];
+  const schedule = config.approvals.reminderSchedule;
+  // Only requests still waiting: approving, not approving or cancelling stops them, and so does turning them off.
+  const pending = db.prepare("SELECT * FROM requests WHERE status = 'pending' AND reminders_off = 0 AND reminders_sent < ?").all(schedule.length) as PartsRequest[];
   let sent = 0;
   for (const req of pending) {
     const last = Date.parse(`${(req.last_reminder_at ?? req.created_at).replace(" ", "T")}Z`);
-    if (now - last < waitMs) continue;
+    if (now - last < schedule[req.reminders_sent] * 60_000) continue;
     const tech = getPerson(db, req.tech_id);
     if (!tech) continue;
     const approvers = activeApprovers(db);

@@ -8,7 +8,7 @@ import { saveLocation, requestCode, type ChatMessage, type PartsRequest, type Pe
 import { type SavedMedia, MEDIA_TYPES, baseType, saveMedia } from "../media.js";
 import { cancelRequest, requestOptions } from "../requests.js";
 import { transcriptionEnabled } from "../transcribe.js";
-import { type Body, liveUpdateScript, localTime, optionsBlock, page, updateSignature, partBlock, statusPill, timelineBlock, warrantyBlock } from "./layout.js";
+import { type Body, decisionBanner, liveUpdateScript, localTime, optionsBlock, page, updateSignature, partBlock, statusPill, timelineBlock, warrantyBlock } from "./layout.js";
 
 export type AppEnv = { Variables: { person: Person } };
 
@@ -309,6 +309,7 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
       page(
         `Request #${requestCode(req.id)}`,
         html`<div id="notify-box" style="display:none"></div>
+          ${decisionBanner(req, decidedBy, activeApprovers(db))}
           ${timelineBlock(req, tech, decidedBy, activeApprovers(db))}
           ${optionsBlock(req, checks)}
           ${warrantyBlock(req)}
