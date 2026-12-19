@@ -48,6 +48,15 @@ export interface AdminDeps {
   testMailboxFn?: (db: DB) => Promise<string>;
 }
 
+/** "+19545551234" -> "(954) 555-1234" */
+export function formatPhone(phone: string): string {
+  const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(phone);
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : phone;
+}
+
+/** "capacitor, filter_drier" -> "capacitor, filter drier" */
+const prettyList = (value: string) => value.replace(/_/g, " ").replace(/\s*,\s*/g, ", ");
+
 const mediaUrl = (file: string) => `/media/${encodeURIComponent(file)}`;
 
 function decisionForm(req: PartsRequest): Body {
@@ -158,19 +167,20 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
           <div class="row">
             ${filters.map((f) => html`<a href="/admin/?status=${f}">${f ? html`${statusPill(f)}` : "All"}</a>`)}
           </div>
-          <table>
-            <tr><th>#</th><th>When</th><th>Tech</th><th>Job</th><th>Part</th><th>Warranty</th><th>Best supplier</th><th>Status</th></tr>
+          <table class="stack">
+            <tr><th class="stack-title"></th><th>#</th><th>When</th><th>Tech</th><th>Job</th><th>Part</th><th>Warranty</th><th>Best supplier</th><th>Status</th></tr>
             ${rows.map((r) => {
               const w = JSON.parse(r.warranty_json) as WarrantyResult;
               return html`<tr>
-                <td><a href="/admin/requests/${r.id}">${r.id}</a></td>
-                <td>${localTime(r.created_at)}</td>
-                <td>${r.tech_name}</td>
-                <td>${r.job_label}</td>
-                <td>${r.part_description}</td>
-                <td>Parts: ${(w.parts?.status ?? "").replace("_", " ")}<br />Labor: ${(w.labor?.status ?? "").replace("_", " ")}</td>
-                <td>${requestOptions(r)[0]?.name ?? ""}</td>
-                <td>${statusPill(r.status)}</td>
+                <td class="stack-title"><a href="/admin/requests/${r.id}">#${r.id} ${r.part_description}</a> ${statusPill(r.status)}</td>
+                <td class="wide-only"><a href="/admin/requests/${r.id}">${r.id}</a></td>
+                <td data-label="When">${localTime(r.created_at)}</td>
+                <td data-label="Tech">${r.tech_name}</td>
+                <td data-label="Job">${r.job_label}</td>
+                <td class="wide-only">${r.part_description}</td>
+                <td data-label="Warranty">Parts: ${(w.parts?.status ?? "").replace("_", " ")} · Labor: ${(w.labor?.status ?? "").replace("_", " ")}</td>
+                <td data-label="Best supplier">${requestOptions(r)[0]?.name ?? ""}</td>
+                <td class="wide-only">${statusPill(r.status)}</td>
               </tr>`;
             })}
           </table>
@@ -197,16 +207,16 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
         html`<div class="card">
           <p class="muted">${counts.map((r) => `${r.n} ${r.kind === "system" ? "system installs" : "repair warranties"}`).join(" · ")} · ${units} serial numbers on file</p>
           <form class="row" method="get"><input type="text" name="q" value="${q}" placeholder="Customer, address or invoice #" style="flex:1" /><button>Search</button></form>
-          <table>
+          <table class="stack">
             <tr><th>Date</th><th>Customer</th><th>Type</th><th>Equipment</th><th>Warranty</th><th>Invoice</th></tr>
             ${rows.map(
               (r) => html`<tr>
-                <td>${formatDate(r.install_date)}</td>
-                <td>${r.customer_name}<br /><span class="muted">${r.address}</span></td>
-                <td>${r.kind === "system" ? "Install" : "Repair"}</td>
-                <td>${r.description}${r.models ? html`<br /><span class="muted">${r.models}${r.ahri ? ` · AHRI ${r.ahri}` : ""}</span>` : ""}</td>
-                <td>${r.warranty_text}</td>
-                <td>${r.doc_number}</td>
+                <td data-label="Date">${formatDate(r.install_date)}</td>
+                <td data-label="Customer">${r.customer_name}<br /><span class="muted">${r.address}</span></td>
+                <td data-label="Type">${r.kind === "system" ? "Install" : "Repair"}</td>
+                <td data-label="Equipment">${r.description}${r.models ? html`<br /><span class="muted">${r.models}${r.ahri ? ` · AHRI ${r.ahri}` : ""}</span>` : ""}</td>
+                <td data-label="Warranty">${r.warranty_text}</td>
+                <td data-label="Invoice">${r.doc_number}</td>
               </tr>`,
             )}
           </table>
@@ -241,25 +251,31 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
                   notifications, so they won't hear about new requests. Sign in on their phone and tap "Turn on notifications".</div>`
               : ""}
             <h3>People</h3>
-            <table>
-              <tr><th>Name</th><th>Phone</th><th>Technician</th><th>Admin</th><th>Approver</th><th>Active</th><th></th><th>Sign-in</th></tr>
+            <div class="list">
               ${people.map((p) => {
                 const f = `person-${p.id}`;
-                return html`<tr>
-                  <td><form id="${f}" method="post" action="/admin/people/${p.id}"></form><input form="${f}" type="text" name="name" value="${p.name}" /></td>
-                  <td>${p.phone}</td>
-                  <td>${checkbox("is_tech", p.is_tech, false, f)}</td>
-                  <td>${checkbox("is_admin", p.is_admin, p.id === admin.id, f)}</td>
-                  <td>${checkbox("is_approver", p.is_approver, !p.is_admin, f)}</td>
-                  <td>${checkbox("active", p.active, p.id === admin.id, f)}</td>
-                  <td><button form="${f}" class="small">Save</button></td>
-                  <td>
+                const devices = signedInDevices(db, p.id);
+                const bells = subscriptionCount(db, p.id);
+                return html`<div class="item ${p.active ? "" : "inactive"}">
+                  <form id="${f}" method="post" action="/admin/people/${p.id}"></form>
+                  <div class="item-head">
+                    <input form="${f}" type="text" name="name" value="${p.name}" aria-label="Name" class="name-input" />
+                    <a class="muted nowrap" href="tel:${p.phone}">${formatPhone(p.phone)}</a>
+                  </div>
+                  <div class="toggles">
+                    <label class="toggle">${checkbox("is_tech", p.is_tech, false, f)} Technician</label>
+                    <label class="toggle">${checkbox("is_admin", p.is_admin, p.id === admin.id, f)} Admin</label>
+                    <label class="toggle">${checkbox("is_approver", p.is_approver, !p.is_admin, f)} Approver</label>
+                    <label class="toggle">${checkbox("active", p.active, p.id === admin.id, f)} Active</label>
+                  </div>
+                  <div class="row">
+                    <button form="${f}" class="small">Save</button>
                     <form method="post" action="/admin/people/${p.id}/signin-link"><button class="small light" ${p.active ? "" : "disabled"}>Sign-in link</button></form>
-                    <span class="muted">${signedInDevices(db, p.id) ? `Signed in` : "Not signed in"} · ${subscriptionCount(db, p.id) ? "🔔 on" : "🔕 off"}</span>
-                  </td>
-                </tr>`;
+                    <span class="muted">${devices ? "Signed in" : "Not signed in"} · ${bells ? "🔔 Notifications on" : "🔕 Notifications off"}</span>
+                  </div>
+                </div>`;
               })}
-            </table>
+            </div>
             <h3>Add a person</h3>
             <form method="post" action="/admin/people" class="row">
               <input type="text" name="name" placeholder="Name" required style="flex:1;min-width:140px" />
@@ -281,7 +297,7 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
             <h2>QuickBooks</h2>
             <p class="muted">The bot reads install and repair-warranty invoices every night. It only reads; it never changes anything in QuickBooks.</p>
             ${!qboConfigured()
-              ? html`<p>QuickBooks app keys are not set (QBO_CLIENT_ID / QBO_CLIENT_SECRET). See the setup guide.</p>`
+              ? html`<p>Not set up yet. Add the QuickBooks keys in Render (QBO_CLIENT_ID and QBO_CLIENT_SECRET), then a "Connect QuickBooks" button appears here.</p>`
               : tokens
                 ? html`<p>Connected (company ${tokens.realmId}).</p>
                     ${lastResult ? html`<p class="muted">Last sync: ${lastResult}</p>` : ""}
@@ -295,18 +311,22 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
           <div class="card">
             <h2>Supply houses</h2>
             <p class="muted">Click a supply house to edit its brands, part types, phone, "call to confirm stock" setting and website login.</p>
-            <table>
-              <tr><th>Name</th><th>Warranty claims for</th><th>Good for</th><th>Call to confirm stock</th><th>Website login</th></tr>
+            <div class="list">
               ${houses.map(
-                (h: SupplyHouse) => html`<tr>
-                  <td><a href="/admin/supply-houses/${h.id}">${h.name}</a>${h.phone ? html`<br /><span class="muted">${h.phone}</span>` : ""}</td>
-                  <td>${h.warranty_brands}</td>
-                  <td>${h.specialties}</td>
-                  <td>${h.confirm_by_call ? "Yes" : ""}</td>
-                  <td>${hasLogin(h) ? "Saved" : h.website_url ? "Not set" : ""}</td>
-                </tr>`,
+                (h: SupplyHouse) => html`<a class="item linkitem" href="/admin/supply-houses/${h.id}">
+                  <div class="item-head">
+                    <strong>${h.name}</strong>
+                    <span class="row" style="gap:4px">
+                      ${h.confirm_by_call ? html`<span class="pill check">Call to confirm</span>` : ""}
+                      ${hasLogin(h) ? html`<span class="pill covered">Login saved</span>` : ""}
+                    </span>
+                  </div>
+                  ${h.phone ? html`<div class="muted">${h.phone}</div>` : ""}
+                  ${h.warranty_brands ? html`<div><span class="muted">Warranty claims:</span> ${h.warranty_brands}</div>` : ""}
+                  ${h.specialties ? html`<div><span class="muted">Good for:</span> ${prettyList(h.specialties)}</div>` : ""}
+                </a>`,
               )}
-            </table>
+            </div>
             <form method="post" action="/admin/supply-houses" class="row" style="margin-top:8px">
               <input type="text" name="name" placeholder="Add a supply house" required style="flex:1" />
               <button>Add</button>
@@ -512,12 +532,12 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
               <h3>Outlook / Microsoft 365</h3>
               ${outlookConfigured()
                 ? html`<a href="/admin/mailbox/outlook/connect"><button>Connect Outlook</button></a>`
-                : html`<p class="muted">Needs MS_CLIENT_ID and MS_CLIENT_SECRET on the server. See the setup guide.</p>`}`}
+                : html`<p class="muted">Not set up. Only needed if the mailbox is Outlook; see the setup guide.</p>`}`}
       ${codes.length
         ? html`<h3>Recent sign-in codes</h3>
-            <table>
+            <table class="stack">
               <tr><th>Received</th><th>From</th><th>Code</th></tr>
-              ${codes.map((r) => html`<tr><td>${localTime(r.received_at)}</td><td>${r.sender}</td><td>${r.code}</td></tr>`)}
+              ${codes.map((r) => html`<tr><td data-label="Received">${localTime(r.received_at)}</td><td data-label="From">${r.sender}</td><td data-label="Code">${r.code}</td></tr>`)}
             </table>`
         : ""}
     </div>`;

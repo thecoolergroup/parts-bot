@@ -47,6 +47,30 @@ button.light,.button.light{background:#e7edf3;color:#123b5c}
 .option .fact{background:#f5f6f8;border-radius:6px;padding:6px;text-align:center;font-size:13px}
 .option .fact b{display:block;font-size:15px}
 .reqcard{display:block;color:inherit;text-decoration:none}
+.list{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.item{border:1px solid #e3e6ea;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.item.inactive{opacity:.6}
+.linkitem{color:inherit;text-decoration:none;gap:4px}.linkitem:active{background:#f5f6f8}
+.item-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.name-input{flex:1;min-width:160px;font-weight:600;width:auto}
+.toggles{display:flex;flex-wrap:wrap;gap:6px}
+.toggle{display:inline-flex;align-items:center;gap:6px;background:#f5f6f8;border-radius:999px;padding:6px 12px;font-size:15px;cursor:pointer}
+.toggle input{width:18px;height:18px;margin:0}
+.nowrap{white-space:nowrap}
+.stack-title{display:none}
+.tablewrap{overflow-x:auto}
+@media (max-width:700px){
+  main{padding:12px}
+  header{gap:12px;padding:10px 12px}
+  header .who .name{display:none}
+  table.stack,table.stack tbody,table.stack tr,table.stack td{display:block;width:100%}
+  table.stack tr:first-child{display:none}
+  table.stack tr{border-bottom:1px solid #e3e6ea;padding:10px 0}
+  table.stack td{border:0;padding:2px 0}
+  table.stack td.wide-only{display:none}
+  table.stack td.stack-title{display:block;font-weight:600;margin-bottom:4px}
+  table.stack td[data-label]:before{content:attr(data-label) ": ";color:#5b6575;font-size:13px}
+}
 .reqcard .top{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
 `;
 
@@ -122,7 +146,7 @@ export function page(title: string, content: Body, opts: PageOptions = {}): Body
                   ? html`<a href="/app">My requests</a>`
                   : ""}`
             : ""}
-          ${person ? html`<span class="who">${person.name} · <a href="/logout">Sign out</a></span>` : ""}
+          ${person ? html`<span class="who"><span class="name">${person.name} · </span><a href="/logout">Sign out</a></span>` : ""}
         </header>
         <main class="${opts.narrow ? "narrow" : ""}">${content}</main>
         ${person ? html`<script>${raw(NOTIFY_SCRIPT)}</script>` : ""}
