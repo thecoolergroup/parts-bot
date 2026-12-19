@@ -295,6 +295,15 @@ describe("check queue", () => {
     expect(getCheck(db, id)).toMatchObject({ status: "failed", error: "site down" });
   });
 
+  it("gives up on a check that was cut off by two restarts", async () => {
+    const id = enqueueCheck(db, { kind: "test", house_id: houseId, part_number: "X", part_description: "", brand: "", created_by: "t" });
+    db.prepare("UPDATE price_checks SET status = 'running', attempts = 2 WHERE id = ?").run(id);
+    const worker = startPriceCheckWorker({ db, run: async () => { throw new Error("should not run"); } });
+    await worker.stop();
+    expect(getCheck(db, id)?.status).toBe("failed");
+    expect(getCheck(db, id)?.error).toContain("more memory");
+  });
+
   it("tells the tech the prices once every supplier for their request is checked", async () => {
     const notes = recordingNotifier();
     db.prepare("INSERT INTO people (name, phone, is_tech) VALUES ('Mike', '+15550000001', 1)").run();

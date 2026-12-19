@@ -372,6 +372,7 @@ function migrate(db: DB): void {
   addColumn("supply_houses", "login_steps", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "browser_state_enc", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "browser_tips", "TEXT NOT NULL DEFAULT ''");
+  addColumn("price_checks", "attempts", "INTEGER NOT NULL DEFAULT 0");
   addColumn("supply_houses", "confirm_by_call", "INTEGER NOT NULL DEFAULT 0");
   addColumn("supply_houses", "login_username_enc", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "login_password_enc", "TEXT NOT NULL DEFAULT ''");

@@ -135,7 +135,13 @@ export function startPriceCheckWorker(opts: WorkerOptions): Worker {
   let stopped = false;
   let idleWaiters: Array<() => void> = [];
 
-  // Checks cut off by a restart go back in the queue.
+  // Checks cut off by a restart go back in the queue, unless they were cut off twice already
+  // (for example the server ran out of memory), so one bad check can't crash it over and over.
+  db.prepare(
+    `UPDATE price_checks SET status = 'failed', finished_at = datetime('now'),
+       error = 'The server restarted during this check twice. It may need more memory (Render Standard plan).'
+     WHERE status = 'running' AND attempts >= 2`,
+  ).run();
   db.prepare("UPDATE price_checks SET status = 'queued', started_at = NULL WHERE status = 'running'").run();
 
   const getBrowser = async (): Promise<Browser> => {
@@ -180,7 +186,7 @@ export function startPriceCheckWorker(opts: WorkerOptions): Worker {
       const check = next();
       if (!check) break;
       busyHouses.add(check.house_id);
-      db.prepare("UPDATE price_checks SET status = 'running', started_at = datetime('now') WHERE id = ?").run(check.id);
+      db.prepare("UPDATE price_checks SET status = 'running', attempts = attempts + 1, started_at = datetime('now') WHERE id = ?").run(check.id);
       const job = runOne(check).finally(() => {
         running.delete(check.id);
         busyHouses.delete(check.house_id);
