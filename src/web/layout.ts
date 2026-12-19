@@ -77,6 +77,11 @@ button.light,.button.light{background:#e7edf3;color:#123b5c}
 
 // Pull down at the top of the page to reload. Phones turn this off for Home Screen apps, so the app adds it back.
 const PULL_SCRIPT = `
+// A message shown once (?msg=...) shouldn't come back on refresh.
+(function(){
+  var u = new URL(location.href);
+  if (u.searchParams.has('msg')) { u.searchParams.delete('msg'); history.replaceState(null, '', u.pathname + (u.search || '') + u.hash); }
+})();
 (function(){
   var startY = null, pulled = 0, bar = null;
   function busy(){
