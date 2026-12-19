@@ -117,6 +117,50 @@ export function createApp(deps: AppDeps) {
     return c.redirect(result.person.is_tech ? "/app" : "/admin/");
   });
 
+  // ---------- Public pages Intuit asks for (privacy policy, terms, disconnect) ----------
+  const company = () => config.companyName || "our company";
+  app.get("/privacy", (c) =>
+    c.html(
+      page(
+        "Privacy policy",
+        html`<div class="card">
+          <h2>Privacy policy</h2>
+          <p>${appName()} is an internal tool used only by employees of ${company()} to request replacement parts for customer equipment. It is not offered to the public.</p>
+          <h3>QuickBooks data</h3>
+          <p>With an administrator's permission, the app reads invoices and sales receipts from ${company()}'s own QuickBooks company to find equipment installs and warranty terms. It only reads; it never creates, changes or deletes anything in QuickBooks. The details it keeps (customer name, job address, install date, equipment and warranty terms) are stored on the company's own server and used only to answer employees' parts requests.</p>
+          <h3>Employee data</h3>
+          <p>The app keeps employees' names and phone numbers, the messages and photos they send in the app, and their parts requests and approvals.</p>
+          <h3>Sharing</h3>
+          <p>Data is not sold or shared, except with the service providers that run the app: the hosting provider, Anthropic (Claude, to understand parts requests) and, if voice notes are turned on, Deepgram (speech to text).</p>
+          <h3>Removing access</h3>
+          <p>An administrator can disconnect QuickBooks at any time from QuickBooks (Settings → Apps) and ask for the stored copy to be deleted. Questions: contact ${company()}'s office.</p>
+        </div>`,
+        { narrow: true },
+      ),
+    ),
+  );
+  app.get("/terms", (c) =>
+    c.html(
+      page(
+        "Terms of use",
+        html`<div class="card">
+          <h2>Terms of use</h2>
+          <p>${appName()} is for use only by employees of ${company()}, signed in with a link from an administrator. Recommendations about warranty coverage and where to buy parts are a guide; the office decides. The app does not place orders. ${company()} may change or stop the app at any time.</p>
+        </div>`,
+        { narrow: true },
+      ),
+    ),
+  );
+  app.get("/quickbooks/disconnected", (c) =>
+    c.html(
+      page(
+        "QuickBooks disconnected",
+        html`<div class="card"><h2>QuickBooks is disconnected</h2><p>The parts app no longer reads from QuickBooks. An admin can reconnect it under Settings.</p></div>`,
+        { narrow: true },
+      ),
+    ),
+  );
+
   app.get("/logout", (c) => {
     endSession(db, getCookie(c, SESSION_COOKIE));
     deleteCookie(c, SESSION_COOKIE, { path: "/" });
