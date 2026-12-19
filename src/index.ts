@@ -4,6 +4,8 @@ import { type DB, audit, getSetting, normalizePhone, openDb, setSetting } from "
 import { QboClient, loadTokens, qboConfigured } from "./quickbooks/client.js";
 import { syncQuickBooks } from "./quickbooks/sync.js";
 import { sendReminders } from "./requests.js";
+import { afterCheck, runDailyCheckIfDue } from "./checkEvents.js";
+import { startPriceCheckWorker } from "./priceChecks.js";
 import { type Notifier, pushNotifier } from "./notify.js";
 import { todayIn } from "./warranty.js";
 import { createSigninLink } from "./web/auth.js";
@@ -46,6 +48,8 @@ function startScheduler(db: DB, notifier: Notifier): void {
     running = true;
     try {
       await sendReminders({ db, notifier });
+      const batch = runDailyCheckIfDue(db);
+      if (batch) console.log("Started the daily website check:", batch);
       const now = new Date();
       const today = todayIn(config.timezone, now);
       if (qboConfigured() && loadTokens(db) && localHour(now) === config.quickbooks.syncHour && getSetting(db, "qbo_nightly_date") !== today) {
@@ -66,6 +70,7 @@ bootstrapAdmin(db);
 printFirstSigninLink(db);
 const notifier = pushNotifier(db);
 const app = createApp({ db, notifier });
+startPriceCheckWorker({ db, onFinished: (check) => afterCheck({ db, notifier }, check) });
 startScheduler(db, notifier);
 
 serve({ fetch: app.fetch, port: config.port }, (info) => {

@@ -5,6 +5,7 @@ import { requestCode,
   type PartsRequest,
   type Person,
   activeApprovers,
+  getSupplyHouse,
   audit,
   getCoverage,
   getPerson,
@@ -14,6 +15,7 @@ import { requestCode,
 } from "./db.js";
 import type { PartAlternative, PartsSubmission } from "./agent.js";
 import type { Notifier } from "./notify.js";
+import { enqueueCheck } from "./priceChecks.js";
 import { upsertUnit } from "./quickbooks/sync.js";
 import {
   type WarrantyResult,
@@ -282,6 +284,19 @@ export async function createRequest(
       JSON.stringify(alternatives),
     );
   const req = getRequest(db, Number(info.lastInsertRowid))!;
+  // Check each suggested supplier's website for price and stock (runs in the background).
+  for (const o of options) {
+    if (!getSupplyHouse(db, o.house_id)?.website_url) continue;
+    enqueueCheck(db, {
+      kind: "request",
+      request_id: req.id,
+      house_id: o.house_id,
+      part_number: req.part_number,
+      part_description: req.part_description,
+      brand: req.equipment_brand,
+      created_by: tech.name,
+    });
+  }
   audit(db, tech.name, "request_created", `#${requestCode(req.id)} ${status}`);
 
   if (status === "direct") {

@@ -11,6 +11,9 @@ FROM node:22-slim
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
+# A headless Chromium for checking supply house websites (about 200 MB; needs the Standard plan's memory to run).
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN node node_modules/playwright/cli.js install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/dist ./dist
 COPY package.json ./
 COPY public ./public

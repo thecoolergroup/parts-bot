@@ -89,3 +89,23 @@ Changing a setting later: service → **Environment** → edit → **Save, rebui
 - Hosting: a small always-on server plus a disk.
 
 Check each provider's current pricing.
+
+## Website price checks
+
+When a technician submits a request, the bot signs in to each suggested supply house's website
+(with the login saved on that supply house's page), searches for the part, and reads your account
+price and the stock at your branch. Results appear on the request page and in the tech's chat.
+
+- **Server size:** the checks run a headless Chrome on the server. Use Render's **Standard** plan
+  (2 GB memory) or larger. Starter (512 MB) is not enough.
+- **How many at once:** `BROWSER_CONCURRENCY` (default 3). Extra checks wait in line. Two checks never
+  run on the same supply house at once, since they share one login.
+- **Test a site:** Settings → Supply houses → a house → *Test this website*, or *Test all websites*
+  on the Settings page. Each check shows every step with a screenshot.
+- **Daily check:** Settings → Website price checks → Daily check. Admins get a notification if a
+  site stops working.
+- **Safety:** the AI never sees saved passwords (code types them, only on the supplier's own site),
+  can't leave the supplier's site, and is blocked from clicking anything like "Place order" or
+  "Checkout". Page text is treated as data, not instructions.
+- **Sign-in codes:** emailed codes are read from the verification mailbox. Texted codes and
+  CAPTCHAs can't be handled; the check reports that.

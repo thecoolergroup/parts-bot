@@ -26,6 +26,8 @@ export interface SupplyHouse {
   website_url: string;
   branch: string; // the branch we use, e.g. "Dania Beach - #468 - 3224 SW 30th Ave."
   login_steps: string; // how to get to the sign-in form on their website
+  browser_state_enc: string; // encrypted cookies from the last sign-in, so the next check can skip signing in
+  browser_tips: string; // what the website checker learned about this site last time (no secrets)
   confirm_by_call: number; // 1 = stock must be confirmed by phone before sending a tech
   login_username_enc: string; // encrypted, see secrets.ts
   login_password_enc: string; // encrypted, never shown or sent to Claude
@@ -216,6 +218,29 @@ CREATE TABLE IF NOT EXISTS conversations (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Website price and stock checks: one supply house and one part per row.
+CREATE TABLE IF NOT EXISTS price_checks (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,                -- request | test | daily
+  batch TEXT NOT NULL DEFAULT '',    -- groups "test all" and daily runs
+  request_id INTEGER,
+  house_id INTEGER NOT NULL,
+  part_number TEXT NOT NULL DEFAULT '',
+  part_description TEXT NOT NULL DEFAULT '',
+  brand TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued', -- queued | running | done | failed
+  result_json TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  cost_cents REAL NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  started_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS price_checks_request ON price_checks(request_id);
+CREATE INDEX IF NOT EXISTS price_checks_status ON price_checks(status);
+
 CREATE TABLE IF NOT EXISTS requests (
   id INTEGER PRIMARY KEY,
   tech_id INTEGER NOT NULL,
@@ -345,6 +370,8 @@ function migrate(db: DB): void {
   addColumn("supply_houses", "website_url", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "branch", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "login_steps", "TEXT NOT NULL DEFAULT ''");
+  addColumn("supply_houses", "browser_state_enc", "TEXT NOT NULL DEFAULT ''");
+  addColumn("supply_houses", "browser_tips", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "confirm_by_call", "INTEGER NOT NULL DEFAULT 0");
   addColumn("supply_houses", "login_username_enc", "TEXT NOT NULL DEFAULT ''");
   addColumn("supply_houses", "login_password_enc", "TEXT NOT NULL DEFAULT ''");

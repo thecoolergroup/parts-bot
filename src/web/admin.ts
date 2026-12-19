@@ -1,3 +1,5 @@
+import { houseTestCard, websiteChecksCard } from "./checks.js";
+import { checksForRequest } from "../priceChecks.js";
 // Office pages: approve requests, search QuickBooks records, and settings (people, supply houses, QuickBooks, mailbox).
 
 import type { Hono } from "hono";
@@ -38,7 +40,7 @@ import {
 } from "../verification.js";
 import { type WarrantyResult, formatDate } from "../warranty.js";
 import { createSigninLink, endAllSessions, signedInDevices } from "./auth.js";
-import { type Body, checkbox, flash, localTime, optionsBlock, page, partBlock, statusPill, timelineBlock, warrantyBlock } from "./layout.js";
+import { type Body, checkbox, flash, liveUpdateScript, localTime, optionsBlock, page, partBlock, statusPill, timelineBlock, warrantyBlock } from "./layout.js";
 import type { AppEnv } from "./tech.js";
 
 export interface AdminDeps {
@@ -81,6 +83,7 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
     const admin = c.get("person");
     const req = getRequest(db, Number(c.req.param("id")));
     if (!req) return c.text("Not found", 404);
+    const checks = checksForRequest(db, req.id);
     const tech = getPerson(db, req.tech_id);
     const decidedBy = req.decided_by ? getPerson(db, req.decided_by) : undefined;
     return c.html(
@@ -91,8 +94,9 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
           ${partBlock(req, mediaUrl)}
           ${req.status === "pending" ? decisionForm(req) : ""}
           ${warrantyBlock(req)}
-          ${optionsBlock(req)}
-          ${timelineBlock(req, tech, decidedBy, activeApprovers(db))}`,
+          ${optionsBlock(req, checks)}
+          ${timelineBlock(req, tech, decidedBy, activeApprovers(db))}
+          ${liveUpdateScript(req, checks)}`,
         { person: admin, area: "admin", narrow: true },
       ),
     );
@@ -349,6 +353,8 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
             </form>
           </div>
 
+          ${websiteChecksCard(db)}
+
           ${mailboxCard()}
           </div>`,
         { person: admin, area: "admin" },
@@ -445,7 +451,8 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
               <p class="muted">If the website sends a sign-in code, set its login email to the verification mailbox on the Settings page.</p>
             </div>
             <p><button>Save</button> <a href="/admin/settings">Back to settings</a></p>
-          </form>`,
+          </form>
+          ${houseTestCard(db, house.id)}`,
         { person: c.get("person"), area: "admin" },
       ),
     );

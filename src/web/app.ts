@@ -11,6 +11,7 @@ import { appName, config } from "../config.js";
 import { MEDIA_TYPES, mediaPath } from "../media.js";
 import { removeSubscription, saveSubscription, vapidKeys } from "../push.js";
 import { type AdminDeps, registerAdmin } from "./admin.js";
+import { registerChecks } from "./checks.js";
 import { SESSION_COOKIE, SESSION_DAYS, endSession, renewSession, sessionPerson, signinLinkPerson, useSigninLink } from "./auth.js";
 import { page } from "./layout.js";
 import { type AppEnv, registerTech } from "./tech.js";
@@ -237,5 +238,6 @@ export function createApp(deps: AppDeps) {
 
   registerTech(app, deps);
   registerAdmin(app, deps);
+  registerChecks(app, db);
   return app;
 }

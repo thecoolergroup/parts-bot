@@ -1,3 +1,4 @@
+import { checksForRequest } from "../priceChecks.js";
 // The technician's app: request list, chat with the bot, and each request's progress.
 
 import type { Hono } from "hono";
@@ -7,7 +8,7 @@ import { requestCode, type ChatMessage, type PartsRequest, type Person, activeAp
 import { type SavedMedia, MEDIA_TYPES, baseType, saveMedia } from "../media.js";
 import { cancelRequest, requestOptions } from "../requests.js";
 import { transcriptionEnabled } from "../transcribe.js";
-import { type Body, localTime, optionsBlock, page, partBlock, statusPill, timelineBlock, warrantyBlock } from "./layout.js";
+import { type Body, liveUpdateScript, localTime, optionsBlock, page, updateSignature, partBlock, statusPill, timelineBlock, warrantyBlock } from "./layout.js";
 
 export type AppEnv = { Variables: { person: Person } };
 
@@ -268,12 +269,13 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
     if (!req || (req.tech_id !== person.id && !person.is_admin)) return c.text("Not found", 404);
     const tech = getPerson(db, req.tech_id);
     const decidedBy = req.decided_by ? getPerson(db, req.decided_by) : undefined;
+    const checks = checksForRequest(db, req.id);
     return c.html(
       page(
         `Request #${requestCode(req.id)}`,
         html`<div id="notify-box" style="display:none"></div>
           ${timelineBlock(req, tech, decidedBy, activeApprovers(db))}
-          ${optionsBlock(req)}
+          ${optionsBlock(req, checks)}
           ${warrantyBlock(req)}
           ${partBlock(req, mediaUrl)}
           ${req.status === "pending" && req.tech_id === person.id
@@ -281,16 +283,7 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
                 <button class="light">Cancel this request</button>
               </form>`
             : ""}
-          ${req.status === "pending"
-            ? html`<script>
-                setInterval(function () {
-                  if (document.hidden) return;
-                  fetch("/app/requests/${req.id}/status.json")
-                    .then(function (r) { return r.json(); })
-                    .then(function (d) { if (d.status !== "pending") location.reload(); });
-                }, 15000);
-              </script>`
-            : ""}`,
+          ${liveUpdateScript(req, checks)}`,
         { person, area: "tech", narrow: true },
       ),
     );
@@ -300,7 +293,7 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
     const person = c.get("person");
     const req = getRequest(db, Number(c.req.param("id")));
     if (!req || (req.tech_id !== person.id && !person.is_admin)) return c.json({ error: "not found" }, 404);
-    return c.json({ status: req.status, decided_at: req.decided_at });
+    return c.json({ status: req.status, decided_at: req.decided_at, signature: updateSignature(req, checksForRequest(db, req.id)) });
   });
 
   app.post("/app/requests/:id{[0-9]+}/cancel", async (c) => {
