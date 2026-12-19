@@ -3,7 +3,7 @@
 import type { Hono } from "hono";
 import { html, raw } from "hono/html";
 import { GREETING, chatMessages, currentConversation, resetChat, sendChatMessage, type ChatDeps } from "../chat.js";
-import { type ChatMessage, type PartsRequest, type Person, activeApprovers, getPerson, getRequest } from "../db.js";
+import { requestCode, type ChatMessage, type PartsRequest, type Person, activeApprovers, getPerson, getRequest } from "../db.js";
 import { type SavedMedia, MEDIA_TYPES, baseType, saveMedia } from "../media.js";
 import { cancelRequest, requestOptions } from "../requests.js";
 import { transcriptionEnabled } from "../transcribe.js";
@@ -23,7 +23,7 @@ function requestCard(r: PartsRequest): Body {
   const best = requestOptions(r)[0];
   return html`<a class="card reqcard" href="/app/requests/${r.id}">
     <div class="top"><strong>${r.part_description}</strong>${statusPill(r.status)}</div>
-    <div class="muted">#${r.id} · ${r.job_label} · ${localTime(r.created_at)}</div>
+    <div class="muted">#${requestCode(r.id)} · ${r.job_label} · ${localTime(r.created_at)}</div>
     ${best && r.status !== "denied" && r.status !== "cancelled" ? html`<div class="muted">Best: ${best.name}</div>` : ""}
   </a>`;
 }
@@ -51,7 +51,7 @@ const CHAT_SCRIPT = `
     var html = '';
     (m.photos || []).forEach(function(u){ html += '<a href="'+esc(u)+'"><img src="'+esc(u)+'" alt="photo"></a>'; });
     if (m.text) html += '<div>' + esc(m.text).replace(/\\n/g,'<br>') + '</div>';
-    if (m.request_id) html += '<a class="button small" href="/app/requests/'+m.request_id+'">Open request #'+m.request_id+'</a>';
+    if (m.request_id) html += '<a class="button small" href="/app/requests/'+m.request_id+'">Open request #'+String(m.request_id-1).padStart(5,'0')+'</a>';
     div.innerHTML = html;
     thread.appendChild(div);
     scroll();
@@ -206,7 +206,7 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
               return html`<div class="msg ${m.role}">
                 ${j.photos.map((u) => html`<a href="${u}"><img src="${u}" alt="photo" /></a>`)}
                 ${m.text ? html`<div>${raw(escapeWithBreaks(m.text))}</div>` : ""}
-                ${m.request_id ? html`<a class="button small" href="/app/requests/${m.request_id}">Open request #${m.request_id}</a>` : ""}
+                ${m.request_id ? html`<a class="button small" href="/app/requests/${m.request_id}">Open request #${requestCode(m.request_id)}</a>` : ""}
               </div>`;
             })}
           </div>
@@ -270,14 +270,14 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
     const decidedBy = req.decided_by ? getPerson(db, req.decided_by) : undefined;
     return c.html(
       page(
-        `Request #${req.id}`,
+        `Request #${requestCode(req.id)}`,
         html`<div id="notify-box" style="display:none"></div>
           ${timelineBlock(req, tech, decidedBy, activeApprovers(db))}
           ${optionsBlock(req)}
           ${warrantyBlock(req)}
           ${partBlock(req, mediaUrl)}
           ${req.status === "pending" && req.tech_id === person.id
-            ? html`<form method="post" action="/app/requests/${req.id}/cancel" onsubmit="return confirm('Cancel request #${req.id}?')">
+            ? html`<form method="post" action="/app/requests/${req.id}/cancel" onsubmit="return confirm('Cancel request #${requestCode(req.id)}?')">
                 <button class="light">Cancel this request</button>
               </form>`
             : ""}

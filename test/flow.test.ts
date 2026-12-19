@@ -234,7 +234,7 @@ describe("web app", () => {
 
     // Mike can see his own photo; the chat page shows the thread.
     expect((await asMike(r2.messages[0].photos[0])).status).toBe(200);
-    expect(await (await asMike("/app/chat")).text()).toContain("Open request #1");
+    expect(await (await asMike("/app/chat")).text()).toContain("Open request #00000");
 
     const progress = await (await asMike("/app/requests/1")).text();
     expect(progress).toContain("Waiting for approval");
@@ -251,13 +251,17 @@ describe("web app", () => {
     expect(await (await asDan("/admin/requests/1")).text()).toContain("Approve?");
     const decided = await asDan("/admin/requests/1/decide", form({ decision: "approved", note: "grab two" }));
     expect(decodeURIComponent(decided.headers.get("location")!)).toContain("technician has been notified");
-    expect(notes.to("Mike").at(-1)).toMatchObject({ title: "Approved: #1", url: "/app/requests/1" });
+    expect(notes.to("Mike").at(-1)).toMatchObject({ title: "Approved: #00000", url: "/app/requests/1" });
 
     const after = await (await asMike("/app/requests/1")).text();
     expect(after).toContain("Approved by Dan");
     expect(after).toContain("grab two");
     const news = await (await asMike("/app/chat/messages?after=0")).json();
-    expect(news.messages.at(-1).text).toContain("APPROVED by Dan");
+    expect(news.messages.at(-1).text).toContain("Request #00000 APPROVED by Dan");
+
+    // Admins can look a request up by its number.
+    expect((await asDan("/admin/?find=00000")).headers.get("location")).toBe("/admin/requests/1");
+    expect((await asDan("/admin/?find=00042")).headers.get("location")).toContain("msg=");
 
     // A second answer doesn't change it.
     const again = await asDan("/admin/requests/1/decide", form({ decision: "denied" }));

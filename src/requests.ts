@@ -1,5 +1,5 @@
 import { config } from "./config.js";
-import {
+import { requestCode,
   type Coverage,
   type DB,
   type PartsRequest,
@@ -282,15 +282,15 @@ export async function createRequest(
       JSON.stringify(alternatives),
     );
   const req = getRequest(db, Number(info.lastInsertRowid))!;
-  audit(db, tech.name, "request_created", `#${req.id} ${status}`);
+  audit(db, tech.name, "request_created", `#${requestCode(req.id)} ${status}`);
 
   if (status === "direct") {
-    addStatusMessage(db, req, `Request #${req.id} is ready. No approval needed. ${recommendation.split("\n").join(" ")}`);
+    addStatusMessage(db, req, `Request #${requestCode(req.id)} is ready. No approval needed. ${recommendation.split("\n").join(" ")}`);
   } else {
-    addStatusMessage(db, req, `Request #${req.id} sent to the office for approval. You'll get a notification when it's decided.`);
+    addStatusMessage(db, req, `Request #${requestCode(req.id)} sent to the office for approval. You'll get a notification when it's decided.`);
     for (const approver of approvers) {
       await ctx.notifier.notify(approver, {
-        title: `Parts request #${req.id}${req.urgency === "today" ? " (needed today)" : ""}`,
+        title: `Parts request #${requestCode(req.id)}${req.urgency === "today" ? " (needed today)" : ""}`,
         body: `${tech.name}: ${req.part_description} for ${req.job_label}`,
         url: adminUrl(req.id),
       });
@@ -320,7 +320,7 @@ export async function decide(
     .prepare("UPDATE requests SET status = ?, decided_by = ?, decision_note = ?, decided_at = datetime('now') WHERE id = ? AND status = 'pending'")
     .run(decision, admin.id, note.trim(), requestId).changes;
   if (changed === 0) return "already_decided";
-  audit(db, admin.name, `request_${decision}`, `#${requestId}${note ? `: ${note}` : ""}`);
+  audit(db, admin.name, `request_${decision}`, `#${requestCode(requestId)}${note ? `: ${note}` : ""}`);
 
   const updated = getRequest(db, requestId)!;
   const noteText = note.trim() ? ` Note: ${note.trim()}` : "";
@@ -328,13 +328,13 @@ export async function decide(
     db,
     updated,
     decision === "approved"
-      ? `Request #${requestId} APPROVED by ${admin.name}. Go ahead.${noteText}`
-      : `Request #${requestId} NOT APPROVED by ${admin.name}.${noteText}`,
+      ? `Request #${requestCode(requestId)} APPROVED by ${admin.name}. Go ahead.${noteText}`
+      : `Request #${requestCode(requestId)} NOT APPROVED by ${admin.name}.${noteText}`,
   );
   const tech = getPerson(db, req.tech_id);
   if (tech) {
     await ctx.notifier.notify(tech, {
-      title: decision === "approved" ? `Approved: #${requestId}` : `Not approved: #${requestId}`,
+      title: decision === "approved" ? `Approved: #${requestCode(requestId)}` : `Not approved: #${requestCode(requestId)}`,
       body: `${updated.part_description} (${admin.name})${noteText}`,
       url: techUrl(requestId),
     });
@@ -347,8 +347,8 @@ export async function cancelRequest(ctx: RequestContext, requestId: number, tech
     .prepare("UPDATE requests SET status = 'cancelled', decided_at = datetime('now') WHERE id = ? AND tech_id = ? AND status = 'pending'")
     .run(requestId, tech.id).changes;
   if (changed === 0) return false;
-  audit(ctx.db, tech.name, "request_cancelled", `#${requestId}`);
-  addStatusMessage(ctx.db, getRequest(ctx.db, requestId)!, `Request #${requestId} cancelled.`);
+  audit(ctx.db, tech.name, "request_cancelled", `#${requestCode(requestId)}`);
+  addStatusMessage(ctx.db, getRequest(ctx.db, requestId)!, `Request #${requestCode(requestId)} cancelled.`);
   return true;
 }
 
@@ -370,18 +370,18 @@ export async function sendReminders(ctx: RequestContext): Promise<number> {
     if (approvers.length === 0) {
       // Every approver was switched off while this was waiting: release it to the technician.
       db.prepare("UPDATE requests SET status = 'direct', decided_at = datetime('now') WHERE id = ? AND status = 'pending'").run(req.id);
-      addStatusMessage(db, req, `Approval is no longer required for request #${req.id}. ${req.recommendation.split("\n").join(" ")}`);
-      await ctx.notifier.notify(tech, { title: `Request #${req.id}: go ahead`, body: "Approval is no longer required.", url: techUrl(req.id) });
+      addStatusMessage(db, req, `Approval is no longer required for request #${requestCode(req.id)}. ${req.recommendation.split("\n").join(" ")}`);
+      await ctx.notifier.notify(tech, { title: `Request #${requestCode(req.id)}: go ahead`, body: "Approval is no longer required.", url: techUrl(req.id) });
       continue;
     }
     for (const approver of approvers) {
       await ctx.notifier.notify(approver, {
-        title: `Reminder: parts request #${req.id}`,
+        title: `Reminder: parts request #${requestCode(req.id)}`,
         body: `${tech.name} is waiting: ${req.part_description} for ${req.job_label}`,
         url: adminUrl(req.id),
       });
     }
-    if (req.reminders_sent === 0) addStatusMessage(db, req, `Still waiting for approval on #${req.id}. The office has been reminded.`);
+    if (req.reminders_sent === 0) addStatusMessage(db, req, `Still waiting for approval on #${requestCode(req.id)}. The office has been reminded.`);
     db.prepare("UPDATE requests SET reminders_sent = reminders_sent + 1, last_reminder_at = ? WHERE id = ?").run(
       new Date(now).toISOString().replace("T", " ").slice(0, 19),
       req.id,

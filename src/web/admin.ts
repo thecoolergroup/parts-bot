@@ -3,7 +3,7 @@
 import type { Hono } from "hono";
 import { html, raw } from "hono/html";
 import QRCode from "qrcode";
-import {
+import { requestCode, requestIdFromCode,
   type Coverage,
   type DB,
   type PartsRequest,
@@ -85,7 +85,7 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
     const decidedBy = req.decided_by ? getPerson(db, req.decided_by) : undefined;
     return c.html(
       page(
-        `Request #${req.id}`,
+        `Request #${requestCode(req.id)}`,
         html`${flash(c.req.query("msg"))}
           <div id="notify-box" style="display:none"></div>
           ${partBlock(req, mediaUrl)}
@@ -106,7 +106,7 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
       result === "already_decided"
         ? "Someone else already handled this request."
         : result === "ok"
-          ? `Request #${id} ${form.decision === "approved" ? "approved" : "denied"}. The technician has been notified.`
+          ? `Request #${requestCode(id)} ${form.decision === "approved" ? "approved" : "denied"}. The technician has been notified.`
           : "";
     return c.redirect(`/admin/requests/${id}${msg ? `?msg=${encodeURIComponent(msg)}` : ""}`);
   });
@@ -152,6 +152,12 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
   app.get("/admin/", (c) => {
     const admin = c.get("person");
     const status = c.req.query("status") ?? "";
+    const find = c.req.query("find");
+    if (find !== undefined) {
+      const id = requestIdFromCode(find);
+      if (id && getRequest(db, id)) return c.redirect(`/admin/requests/${id}`);
+      return c.redirect(`/admin/?msg=${encodeURIComponent(`No request numbered ${find.trim() || "(blank)"}.`)}`);
+    }
     const rows = db
       .prepare(
         `SELECT r.*, p.name AS tech_name FROM requests r JOIN people p ON p.id = r.tech_id
@@ -163,7 +169,12 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
       page(
         "Requests",
         html`<div id="notify-box" style="display:none"></div>
+          ${flash(c.req.query("msg"))}
           <div class="card">
+          <form class="row" method="get" action="/admin/" style="margin-bottom:8px">
+            <input type="text" name="find" inputmode="numeric" placeholder="Request # (e.g. 00012)" style="flex:1;min-width:0" />
+            <button>Find</button>
+          </form>
           <div class="row">
             ${filters.map((f) => html`<a href="/admin/?status=${f}">${f ? html`${statusPill(f)}` : "All"}</a>`)}
           </div>
@@ -172,8 +183,8 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
             ${rows.map((r) => {
               const w = JSON.parse(r.warranty_json) as WarrantyResult;
               return html`<tr>
-                <td class="stack-title"><a href="/admin/requests/${r.id}">#${r.id} ${r.part_description}</a> ${statusPill(r.status)}</td>
-                <td class="wide-only"><a href="/admin/requests/${r.id}">${r.id}</a></td>
+                <td class="stack-title"><a href="/admin/requests/${r.id}">#${requestCode(r.id)} ${r.part_description}</a> ${statusPill(r.status)}</td>
+                <td class="wide-only"><a href="/admin/requests/${r.id}">${requestCode(r.id)}</a></td>
                 <td data-label="When">${localTime(r.created_at)}</td>
                 <td data-label="Tech">${r.tech_name}</td>
                 <td data-label="Job">${r.job_label}</td>

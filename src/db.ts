@@ -75,6 +75,17 @@ export interface Unit {
   last_seen: string;
 }
 
+/** The 5-digit number people see for a request: the first one is 00000, then 00001, and so on. */
+export function requestCode(id: number): string {
+  return String(id - 1).padStart(5, "0");
+}
+
+/** The request id for a typed number such as "00012", "#12" or "12"; undefined if it isn't one. */
+export function requestIdFromCode(code: string): number | undefined {
+  const digits = code.trim().replace(/^#/, "");
+  return /^\d{1,9}$/.test(digits) ? Number(digits) + 1 : undefined;
+}
+
 export interface PartsRequest {
   id: number;
   tech_id: number;

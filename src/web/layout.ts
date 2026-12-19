@@ -1,3 +1,4 @@
+import { requestCode } from "../db.js";
 // Shared page frame, styles and the request view used by both the technician app and the office pages.
 
 import { html, raw } from "hono/html";
@@ -324,7 +325,7 @@ export function partBlock(req: PartsRequest, photoUrl: (file: string) => string)
     .join(" · ");
   const addressShown = req.address && !req.job_label.toLowerCase().includes(req.address.split(",")[0].toLowerCase());
   return html`<div class="card">
-    <h2>Request #${req.id} ${statusPill(req.status)}</h2>
+    <h2>Request #${requestCode(req.id)} ${statusPill(req.status)}</h2>
     <p><strong>${req.part_description}</strong>${req.quantity > 1 ? ` (x${req.quantity})` : ""}${req.part_number ? html`<br /><span class="muted">Part # ${req.part_number}</span>` : ""}</p>
     <p>Job: ${req.job_label}${addressShown ? html`<br /><span class="muted">${req.address}</span>` : ""}</p>
     <p>Unit: ${unit || "not identified"}${req.equipment_type ? html` <span class="muted">(${req.equipment_type.replace(/_/g, " ")})</span>` : ""}</p>
