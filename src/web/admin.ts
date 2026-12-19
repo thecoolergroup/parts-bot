@@ -136,6 +136,7 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
         html`${flash(c.req.query("msg"))}
           <div id="notify-box" style="display:none"></div>
           ${decisionBanner(req, decidedBy, activeApprovers(db))}
+          <p><a class="button light small" href="/app/requests/${req.id}/chat">💬 View the tech's chat for this part</a></p>
           ${partBlock(req, mediaUrl)}
           ${req.status === "pending" ? decisionForm(req, listSupplyHouses(db)) : ""}
           ${req.status === "pending" ? remindersCard(req) : ""}

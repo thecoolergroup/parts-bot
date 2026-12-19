@@ -403,6 +403,35 @@ describe("web app", () => {
     expect(fresh).toContain('id="chat-form"');
   });
 
+  it("each part's chat can be opened again from the request list", async () => {
+    const app = createApp({ db, notifier: notes.notifier });
+    const asMike = await signedIn(app, db, mike.id);
+    const first = scripted([[toolUse("t1", "submit_parts_request", submission(""))]]);
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage: first.createMessage }, mike, { text: "45/5 cap for Sample", media: [] });
+    finishSentChat(db, mike);
+    const second = scripted([[toolUse("t2", "submit_parts_request", { ...submission(""), part_description: "40A contactor", part_category: "contactor" })]]);
+    await sendChatMessage({ db, notifier: notes.notifier, createMessage: second.createMessage }, mike, { text: "40A contactor please", media: [] });
+
+    const home = await (await asMike("/app")).text();
+    expect(home).toContain('href="/app/requests/1/chat"');
+    expect(home).toContain('href="/app/requests/2/chat"');
+    expect(await (await asMike("/app/requests/1")).text()).toContain("View the chat for this part");
+
+    const chat1 = await (await asMike("/app/requests/1/chat")).text();
+    expect(chat1).toContain("45/5 cap for Sample");
+    expect(chat1).not.toContain("40A contactor please");
+    expect(chat1).toContain("This chat is finished.");
+    expect(chat1).not.toContain('id="chat-form"');
+    expect(await (await asMike("/app/requests/2/chat")).text()).toContain("40A contactor please");
+
+    // Other techs can't see it; the office can.
+    db.prepare("INSERT INTO people (name, phone, is_tech) VALUES ('Carlos', '+19545550103', 1)").run();
+    expect((await (await signedIn(app, db, 4))("/app/requests/1/chat")).status).toBe(404);
+    const asDan = await signedIn(app, db, dan.id);
+    expect(await (await asDan("/app/requests/1/chat")).text()).toContain("45/5 cap for Sample");
+    expect(await (await asDan("/admin/requests/1")).text()).toContain('href="/app/requests/1/chat"');
+  });
+
   it("keeps technicians to their own requests and photos", async () => {
     const app = createApp({ db, notifier: notes.notifier });
     await submitOne(app);

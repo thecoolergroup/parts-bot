@@ -20,13 +20,28 @@ function messageJson(m: ChatMessage) {
   return { id: m.id, role: m.role, text: m.text, photos: (JSON.parse(m.photos_json) as string[]).map(mediaUrl), request_id: m.request_id };
 }
 
+function messageBubble(m: ChatMessage): Body {
+  const j = messageJson(m);
+  return html`<div class="msg ${m.role}">
+    ${j.photos.map((u) => html`<a href="${u}"><img src="${u}" alt="photo" /></a>`)}
+    ${m.text ? html`<div>${raw(escapeWithBreaks(m.text))}</div>` : ""}
+    ${m.request_id ? html`<a class="button small" href="/app/requests/${m.request_id}">Open request #${requestCode(m.request_id)}</a>` : ""}
+  </div>`;
+}
+
 function requestCard(r: PartsRequest): Body {
   const best = requestOptions(r)[0];
-  return html`<a class="card reqcard" href="/app/requests/${r.id}">
-    <div class="top"><strong>${r.part_description}</strong>${statusPill(r.status)}</div>
-    <div class="muted">#${requestCode(r.id)} · ${r.job_label} · ${localTime(r.created_at)}</div>
-    ${best && r.status !== "denied" && r.status !== "cancelled" ? html`<div class="muted">Best: ${best.name}</div>` : ""}
-  </a>`;
+  return html`<div class="card reqcard">
+    <a class="cardlink" href="/app/requests/${r.id}">
+      <div class="top"><strong>${r.part_description}</strong>${statusPill(r.status)}</div>
+      <div class="muted">#${requestCode(r.id)} · ${r.job_label || "no job given"} · ${localTime(r.created_at)}</div>
+      ${best && r.status !== "denied" && r.status !== "cancelled" ? html`<div class="muted">Best: ${best.name}</div>` : ""}
+    </a>
+    <div class="row cardlinks">
+      <a class="button small light" href="/app/requests/${r.id}">Details</a>
+      <a class="button small light" href="/app/requests/${r.id}/chat">💬 Chat</a>
+    </div>
+  </div>`;
 }
 
 const CHAT_SCRIPT = `
@@ -299,14 +314,7 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
               </div>`}
           <div id="thread" data-last="${lastId}">
             <div class="msg bot">${GREETING}</div>
-            ${messages.map((m) => {
-              const j = messageJson(m);
-              return html`<div class="msg ${m.role}">
-                ${j.photos.map((u) => html`<a href="${u}"><img src="${u}" alt="photo" /></a>`)}
-                ${m.text ? html`<div>${raw(escapeWithBreaks(m.text))}</div>` : ""}
-                ${m.request_id ? html`<a class="button small" href="/app/requests/${m.request_id}">Open request #${requestCode(m.request_id)}</a>` : ""}
-              </div>`;
-            })}
+            ${messages.map(messageBubble)}
           </div>
           ${finished
             ? html`<div id="composer" class="done">
@@ -384,6 +392,7 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
         `Request #${requestCode(req.id)}`,
         html`<div id="notify-box" style="display:none"></div>
           ${decisionBanner(req, decidedBy, activeApprovers(db))}
+          <a class="button light" style="display:block;text-align:center;margin-bottom:12px" href="/app/requests/${req.id}/chat">💬 View the chat for this part</a>
           ${timelineBlock(req, tech, decidedBy, activeApprovers(db))}
           ${optionsBlock(req, checks)}
           ${warrantyBlock(req)}
@@ -395,6 +404,39 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
             : ""}
           ${liveUpdateScript(req, checks)}`,
         { person, area: "tech", narrow: true },
+      ),
+    );
+  });
+
+  // The chat a request came from, read-only: each part's conversation stays findable.
+  app.get("/app/requests/:id{[0-9]+}/chat", (c) => {
+    const person = c.get("person");
+    const req = getRequest(db, Number(c.req.param("id")));
+    if (!req || (req.tech_id !== person.id && !person.is_admin)) return c.text("Not found", 404);
+    const messages = chatMessages(db, req.conversation_id);
+    const tech = getPerson(db, req.tech_id);
+    return c.html(
+      page(
+        `Chat for #${requestCode(req.id)}`,
+        html`<div class="card">
+            <div class="item-head"><strong>#${requestCode(req.id)} · ${req.part_description}</strong>${statusPill(req.status)}</div>
+            <div class="muted">${tech && tech.id !== person.id ? `${tech.name} · ` : ""}${req.job_label || "no job given"} · ${localTime(req.created_at)}</div>
+          </div>
+          <div id="thread">
+            <div class="msg bot">${GREETING}</div>
+            ${messages.map(messageBubble)}
+          </div>
+          <div id="composer" class="done">
+            <div class="inner">
+              <div class="donehead">This chat is finished.</div>
+              <div class="muted">It's kept here for reference. For another part, start a new request.</div>
+              ${req.tech_id === person.id
+                ? html`<form method="post" action="/app/chat/reset" class="newreq"><button class="green big">+ New request</button></form>`
+                : ""}
+              <a class="button light big" href="/app/requests/${req.id}">Back to request #${requestCode(req.id)}</a>
+            </div>
+          </div>`,
+        { person, area: "tech", narrow: true, head: html`<style>${raw(CHAT_STYLE)}</style>` },
       ),
     );
   });

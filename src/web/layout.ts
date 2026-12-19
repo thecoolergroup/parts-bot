@@ -52,6 +52,7 @@ button.light,.button.light{background:#e7edf3;color:#123b5c}
 .option .fact{background:#f5f6f8;border-radius:6px;padding:6px;text-align:center;font-size:13px}
 .option .fact b{display:block;font-size:15px}
 .reqcard{display:block;color:inherit;text-decoration:none}
+.reqcard .cardlink{display:block;color:inherit;text-decoration:none}.reqcard .cardlinks{margin-top:10px}
 .list{display:flex;flex-direction:column;gap:8px;margin:8px 0}
 .item{border:1px solid #e3e6ea;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}
 .item.inactive{opacity:.6}
