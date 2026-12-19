@@ -1,0 +1,32 @@
+{
+  "name": "parts-bot",
+  "version": "1.0.0",
+  "description": "Text-message parts assistant for AC technicians, with admin approval",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "simulate": "tsx scripts/simulate.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "@hono/node-server": "^2.1.13",
+    "better-sqlite3": "^13.2.0",
+    "hono": "^5.0.3",
+    "twilio": "^6.4.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  }
+}

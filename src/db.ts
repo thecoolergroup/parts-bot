@@ -1,0 +1,325 @@
+import Database from "better-sqlite3";
+import fs from "node:fs";
+import path from "node:path";
+
+export type DB = Database.Database;
+
+export interface Person {
+  id: number;
+  name: string;
+  phone: string; // E.164, e.g. +19545551234
+  is_tech: number;
+  is_admin: number;
+  is_approver: number;
+  active: number;
+}
+
+export interface SupplyHouse {
+  id: number;
+  name: string;
+  phone: string;
+  carries_brands: string; // comma separated: parts they sell for these brands
+  warranty_brands: string; // comma separated: warranty claims for these brands go here
+  specialties: string; // comma separated part categories they are a first choice for
+  notes: string;
+  sort_order: number;
+}
+
+export interface Coverage {
+  id: number;
+  source: string;
+  qb_txn_id: string;
+  qb_txn_type: string;
+  doc_number: string;
+  kind: "system" | "repair";
+  line_no: number;
+  customer_qb_id: string;
+  customer_name: string;
+  address: string;
+  install_date: string; // YYYY-MM-DD
+  brand: string;
+  description: string;
+  models: string;
+  ahri: string;
+  parts_years: number;
+  labor_years: number;
+  warranty_text: string;
+}
+
+export interface Unit {
+  id: number;
+  serial: string;
+  brand: string;
+  model: string;
+  customer_name: string;
+  address: string;
+  coverage_id: number | null;
+  source: string;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface PartsRequest {
+  id: number;
+  tech_id: number;
+  conversation_id: number;
+  status: "pending" | "approved" | "denied" | "direct" | "cancelled";
+  job_label: string;
+  coverage_id: number | null;
+  customer_name: string;
+  address: string;
+  equipment_brand: string;
+  equipment_model: string;
+  equipment_serial: string;
+  equipment_type: string;
+  part_description: string;
+  part_number: string;
+  part_category: string;
+  quantity: number;
+  urgency: string;
+  tech_notes: string;
+  warranty_json: string;
+  recommendation: string;
+  photos_json: string;
+  decided_by: number | null;
+  decision_note: string;
+  decided_at: string | null;
+  reminders_sent: number;
+  last_reminder_at: string | null;
+  created_at: string;
+}
+
+export interface Conversation {
+  id: number;
+  person_id: number;
+  status: "open" | "submitted" | "cancelled" | "expired";
+  messages_json: string;
+  photos_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS people (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL UNIQUE,
+  is_tech INTEGER NOT NULL DEFAULT 0,
+  is_admin INTEGER NOT NULL DEFAULT 0,
+  is_approver INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS supply_houses (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  phone TEXT NOT NULL DEFAULT '',
+  carries_brands TEXT NOT NULL DEFAULT '',
+  warranty_brands TEXT NOT NULL DEFAULT '',
+  specialties TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 100
+);
+
+-- Warranty coverage read from QuickBooks invoices (system installs and repairs with a stated warranty).
+CREATE TABLE IF NOT EXISTS coverage (
+  id INTEGER PRIMARY KEY,
+  source TEXT NOT NULL DEFAULT 'quickbooks',
+  qb_txn_id TEXT NOT NULL,
+  qb_txn_type TEXT NOT NULL,
+  doc_number TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,
+  line_no INTEGER NOT NULL DEFAULT 0,
+  customer_qb_id TEXT NOT NULL DEFAULT '',
+  customer_name TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  install_date TEXT NOT NULL,
+  brand TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  models TEXT NOT NULL DEFAULT '',
+  ahri TEXT NOT NULL DEFAULT '',
+  parts_years INTEGER NOT NULL DEFAULT 0,
+  labor_years INTEGER NOT NULL DEFAULT 0,
+  warranty_text TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (qb_txn_type, qb_txn_id, kind, line_no)
+);
+CREATE INDEX IF NOT EXISTS coverage_customer ON coverage (customer_name);
+
+-- Equipment seen in the field (serial numbers from data plate photos or QuickBooks notes).
+CREATE TABLE IF NOT EXISTS units (
+  id INTEGER PRIMARY KEY,
+  serial TEXT NOT NULL UNIQUE,
+  brand TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  customer_name TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  coverage_id INTEGER,
+  source TEXT NOT NULL DEFAULT '',
+  first_seen TEXT NOT NULL DEFAULT (datetime('now')),
+  last_seen TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS conversations (
+  id INTEGER PRIMARY KEY,
+  person_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  messages_json TEXT NOT NULL DEFAULT '[]',
+  photos_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS requests (
+  id INTEGER PRIMARY KEY,
+  tech_id INTEGER NOT NULL,
+  conversation_id INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  job_label TEXT NOT NULL DEFAULT '',
+  coverage_id INTEGER,
+  customer_name TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  equipment_brand TEXT NOT NULL DEFAULT '',
+  equipment_model TEXT NOT NULL DEFAULT '',
+  equipment_serial TEXT NOT NULL DEFAULT '',
+  equipment_type TEXT NOT NULL DEFAULT '',
+  part_description TEXT NOT NULL DEFAULT '',
+  part_number TEXT NOT NULL DEFAULT '',
+  part_category TEXT NOT NULL DEFAULT '',
+  quantity INTEGER NOT NULL DEFAULT 1,
+  urgency TEXT NOT NULL DEFAULT '',
+  tech_notes TEXT NOT NULL DEFAULT '',
+  warranty_json TEXT NOT NULL DEFAULT '{}',
+  recommendation TEXT NOT NULL DEFAULT '',
+  photos_json TEXT NOT NULL DEFAULT '[]',
+  decided_by INTEGER,
+  decision_note TEXT NOT NULL DEFAULT '',
+  decided_at TEXT,
+  reminders_sent INTEGER NOT NULL DEFAULT 0,
+  last_reminder_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS sms_log (
+  id INTEGER PRIMARY KEY,
+  direction TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  media_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS login_codes (
+  phone TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  person_id INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+`;
+
+// Supply houses as given by the owner. Brand mappings are a starting point; admins can edit them.
+const DEFAULT_SUPPLY_HOUSES: Array<Omit<SupplyHouse, "id">> = [
+  { name: "Trane Supply", phone: "", carries_brands: "Trane, American Standard", warranty_brands: "Trane, American Standard", specialties: "", notes: "", sort_order: 10 },
+  { name: "Carrier", phone: "", carries_brands: "Carrier, Bryant, Payne", warranty_brands: "Carrier, Bryant, Payne", specialties: "", notes: "", sort_order: 20 },
+  { name: "Lennox", phone: "", carries_brands: "Lennox", warranty_brands: "Lennox", specialties: "", notes: "", sort_order: 30 },
+  { name: "Goodman Distributor", phone: "", carries_brands: "Goodman, Amana, Daikin", warranty_brands: "Goodman, Amana, Daikin", specialties: "", notes: "", sort_order: 40 },
+  { name: "Gemaire Distributors", phone: "", carries_brands: "Rheem, Ruud", warranty_brands: "Rheem, Ruud", specialties: "universal", notes: "Confirm Rheem/Ruud warranty claims go here.", sort_order: 50 },
+  { name: "Johnstone Supply", phone: "", carries_brands: "", warranty_brands: "", specialties: "universal, capacitor, contactor, motor, refrigerant, thermostat, filter_drier, other", notes: "", sort_order: 60 },
+  { name: "Tropic Supply", phone: "", carries_brands: "", warranty_brands: "", specialties: "universal, capacitor, contactor, refrigerant, filter_drier, other", notes: "", sort_order: 70 },
+  { name: "Economic Electric Motors", phone: "", carries_brands: "", warranty_brands: "", specialties: "motor, capacitor", notes: "", sort_order: 80 },
+  { name: "Air Engineers", phone: "", carries_brands: "", warranty_brands: "", specialties: "universal, other", notes: "", sort_order: 90 },
+];
+
+export function openDb(file: string): DB {
+  if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new Database(file);
+  db.pragma("journal_mode = WAL");
+  db.pragma("foreign_keys = ON");
+  db.exec(SCHEMA);
+  const count = db.prepare("SELECT COUNT(*) AS n FROM supply_houses").get() as { n: number };
+  if (count.n === 0) {
+    const insert = db.prepare(
+      `INSERT INTO supply_houses (name, phone, carries_brands, warranty_brands, specialties, notes, sort_order)
+       VALUES (@name, @phone, @carries_brands, @warranty_brands, @specialties, @notes, @sort_order)`,
+    );
+    for (const house of DEFAULT_SUPPLY_HOUSES) insert.run(house);
+  }
+  return db;
+}
+
+export function getSetting(db: DB, key: string): string | undefined {
+  const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined;
+  return row?.value;
+}
+
+export function setSetting(db: DB, key: string, value: string): void {
+  db.prepare(
+    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  ).run(key, value);
+}
+
+export function audit(db: DB, actor: string, action: string, details = ""): void {
+  db.prepare("INSERT INTO audit_log (actor, action, details) VALUES (?, ?, ?)").run(actor, action, details);
+}
+
+export function findPersonByPhone(db: DB, phone: string): Person | undefined {
+  return db.prepare("SELECT * FROM people WHERE phone = ? AND active = 1").get(phone) as Person | undefined;
+}
+
+export function getPerson(db: DB, id: number): Person | undefined {
+  return db.prepare("SELECT * FROM people WHERE id = ?").get(id) as Person | undefined;
+}
+
+export function activeApprovers(db: DB): Person[] {
+  return db
+    .prepare("SELECT * FROM people WHERE active = 1 AND is_admin = 1 AND is_approver = 1 ORDER BY name")
+    .all() as Person[];
+}
+
+export function listSupplyHouses(db: DB): SupplyHouse[] {
+  return db.prepare("SELECT * FROM supply_houses ORDER BY sort_order, name").all() as SupplyHouse[];
+}
+
+export function getRequest(db: DB, id: number): PartsRequest | undefined {
+  return db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as PartsRequest | undefined;
+}
+
+export function getCoverage(db: DB, id: number): Coverage | undefined {
+  return db.prepare("SELECT * FROM coverage WHERE id = ?").get(id) as Coverage | undefined;
+}
+
+/** Normalize a US phone number to E.164 (+1XXXXXXXXXX). Returns "" if it isn't one. */
+export function normalizePhone(input: string): string {
+  const digits = input.replace(/\D/g, "");
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
+  if (input.trim().startsWith("+") && digits.length >= 10) return `+${digits}`;
+  return "";
+}
+
+export function splitList(value: string): string[] {
+  return value
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
