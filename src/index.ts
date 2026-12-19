@@ -4,7 +4,7 @@ import { type DB, audit, getSetting, normalizePhone, openDb, setSetting } from "
 import { QboClient, loadTokens, qboConfigured } from "./quickbooks/client.js";
 import { syncQuickBooks } from "./quickbooks/sync.js";
 import { sendReminders } from "./requests.js";
-import { afterCheck, runDailyCheckIfDue } from "./checkEvents.js";
+import { afterCheck, applyDailyCheckDefaults, runDailyCheckIfDue } from "./checkEvents.js";
 import { startPriceCheckWorker } from "./priceChecks.js";
 import { type Notifier, pushNotifier } from "./notify.js";
 import { todayIn } from "./warranty.js";
@@ -67,6 +67,7 @@ function startScheduler(db: DB, notifier: Notifier): void {
 
 const db = openDb(config.databasePath);
 bootstrapAdmin(db);
+applyDailyCheckDefaults(db);
 printFirstSigninLink(db);
 const notifier = pushNotifier(db);
 const app = createApp({ db, notifier });

@@ -14,9 +14,11 @@ import {
   enqueueAll,
   enqueueCheck,
   getCheck,
+  lastSuccessfulCheck,
   lastWebsiteCheck,
   shotsDir,
 } from "../priceChecks.js";
+import { DEFAULT_DAILY_HOUR } from "../checkEvents.js";
 import { hasLogin } from "../supplyLogins.js";
 import { type Body, flash, localTime, page } from "./layout.js";
 import type { AppEnv } from "./tech.js";
@@ -50,12 +52,19 @@ const cost = (cents: number) => (cents > 0 ? `about ${cents < 1 ? "<1" : Math.ro
 const unfinished = (checks: PriceCheck[]) => checks.some((c) => c.status === "queued" || c.status === "running");
 const autoRefresh = (on: boolean) => (on ? html`<script>setTimeout(function () { if (!document.hidden) location.reload(); else setInterval(function () { if (!document.hidden) location.reload(); }, 3000); }, 5000);</script>` : "");
 
+/** "Last successful check: Dec 19, 9:04 PM" (or "Never" when no check has worked yet). */
+export function lastSuccessLine(ok: PriceCheck | undefined): Body {
+  return ok
+    ? html`<div class="muted">✓ Last successful check: ${localTime(ok.finished_at ?? ok.created_at)}</div>`
+    : html`<div class="muted">✓ Last successful check: never</div>`;
+}
+
 /** Card on the Settings page. */
 export function websiteChecksCard(db: DB): Body {
   const houses = listSupplyHouses(db).filter((h) => h.website_url);
   const part = getSetting(db, "daily_check_part") ?? "";
   const description = getSetting(db, "daily_check_description") ?? "";
-  const hour = Number(getSetting(db, "daily_check_hour") ?? 5);
+  const hour = Number(getSetting(db, "daily_check_hour") ?? DEFAULT_DAILY_HOUR);
   return html`<div class="card" id="website-checks">
     <h2>Website price checks</h2>
     <p class="muted">When a technician submits a request, the bot signs in to each suggested supplier's website and reads your price and stock. Up to 3 sites are checked at once; more wait in line.</p>
@@ -68,9 +77,11 @@ export function websiteChecksCard(db: DB): Body {
       ${houses.length === 0 ? html`<p class="muted">No supply house has a website address yet.</p>` : ""}
       ${houses.map((h) => {
         const last = lastWebsiteCheck(db, h.id);
+        const ok = lastSuccessfulCheck(db, h.id);
         return html`<a class="item linkitem" href="${last ? `/admin/checks/${last.id}` : `/admin/supply-houses/${h.id}#test`}">
           <div class="item-head"><strong>${h.name}</strong> ${checkPill(last)}</div>
           ${last ? html`<div>${priceLine(last)}</div><div class="muted">${last.part_number || last.part_description} · ${localTime(last.finished_at ?? last.created_at)}</div>` : ""}
+          ${lastSuccessLine(ok)}
           ${!hasLogin(h) ? html`<div class="muted">No login saved</div>` : ""}
         </a>`;
       })}
@@ -101,7 +112,8 @@ export function houseTestCard(db: DB, houseId: number): Body {
             <input type="text" name="part_number" placeholder="e.g. Genteq 3729" required style="flex:1;min-width:0" />
             <button>Test</button>
           </form>
-          ${last ? html`<p>Last check: ${checkPill(last)} <a href="/admin/checks/${last.id}">${localTime(last.finished_at ?? last.created_at)}</a></p>` : ""}`}
+          ${last ? html`<p>Last check: ${checkPill(last)} <a href="/admin/checks/${last.id}">${localTime(last.finished_at ?? last.created_at)}</a></p>` : ""}
+          <p>${lastSuccessLine(lastSuccessfulCheck(db, houseId))}</p>`}
     ${house.browser_tips
       ? html`<details><summary class="muted">What the bot learned about this site</summary><p class="muted" style="white-space:pre-wrap">${house.browser_tips}</p></details>`
       : ""}

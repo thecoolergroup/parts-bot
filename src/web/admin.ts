@@ -1,5 +1,5 @@
-import { houseTestCard, websiteChecksCard } from "./checks.js";
-import { checksForRequest } from "../priceChecks.js";
+import { houseTestCard, lastSuccessLine, websiteChecksCard } from "./checks.js";
+import { checksForRequest, lastSuccessfulCheck } from "../priceChecks.js";
 // Office pages: approve requests, search QuickBooks records, and settings (people, supply houses, QuickBooks, mailbox).
 
 import type { Hono } from "hono";
@@ -341,6 +341,7 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
                     </span>
                   </div>
                   ${h.branch ? html`<div>📍 ${h.branch}</div>` : ""}
+                  ${h.website_url ? lastSuccessLine(lastSuccessfulCheck(db, h.id)) : ""}
                   ${h.phone ? html`<div class="muted">${h.phone}</div>` : ""}
                   ${h.warranty_brands ? html`<div><span class="muted">Warranty claims:</span> ${h.warranty_brands}</div>` : ""}
                   ${h.specialties ? html`<div><span class="muted">Good for:</span> ${prettyList(h.specialties)}</div>` : ""}

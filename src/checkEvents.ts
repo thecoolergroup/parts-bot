@@ -58,11 +58,22 @@ function localHour(now: Date): number {
   return Number(new Intl.DateTimeFormat("en-US", { timeZone: config.timezone, hour: "numeric", hourCycle: "h23" }).format(now));
 }
 
+export const DEFAULT_DAILY_HOUR = 21; // 9 PM
+export const DEFAULT_DAILY_PART = "Genteq 3729";
+
+/** The daily check runs at 9 PM with a common motor unless an admin changes it in Settings. Applied once. */
+export function applyDailyCheckDefaults(db: DB): void {
+  if (getSetting(db, "daily_check_defaults_v1")) return;
+  setSetting(db, "daily_check_hour", String(DEFAULT_DAILY_HOUR));
+  if (!getSetting(db, "daily_check_part")?.trim()) setSetting(db, "daily_check_part", DEFAULT_DAILY_PART);
+  setSetting(db, "daily_check_defaults_v1", "1");
+}
+
 /** Once a day at the chosen hour, check every website with the test part. Called every minute. */
 export function runDailyCheckIfDue(db: DB, now = new Date()): string | undefined {
   const part = getSetting(db, "daily_check_part")?.trim();
   if (!part) return undefined;
-  const hour = Number(getSetting(db, "daily_check_hour") ?? 5);
+  const hour = Number(getSetting(db, "daily_check_hour") ?? DEFAULT_DAILY_HOUR);
   const today = todayIn(config.timezone, now);
   if (localHour(now) !== hour || getSetting(db, "daily_check_date") === today) return undefined;
   setSetting(db, "daily_check_date", today);

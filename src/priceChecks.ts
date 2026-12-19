@@ -68,6 +68,13 @@ export function lastWebsiteCheck(db: DB, houseId: number): PriceCheck | undefine
     .get(houseId) as PriceCheck | undefined;
 }
 
+/** The last check on this supply house's website that worked (signed in and read the page). */
+export function lastSuccessfulCheck(db: DB, houseId: number): PriceCheck | undefined {
+  return db.prepare("SELECT * FROM price_checks WHERE house_id = ? AND status = 'done' ORDER BY id DESC LIMIT 1").get(houseId) as
+    | PriceCheck
+    | undefined;
+}
+
 export function shotsDir(checkId: number): string {
   return path.join(config.mediaDir, "checks", String(checkId));
 }

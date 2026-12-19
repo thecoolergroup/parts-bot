@@ -13,11 +13,14 @@ import { chromium, type Browser } from "playwright";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { CreateMessage } from "../src/agent.js";
 import { runSiteCheck } from "../src/browser/siteCheck.js";
-import { afterCheck } from "../src/checkEvents.js";
+import { afterCheck, applyDailyCheckDefaults, runDailyCheckIfDue } from "../src/checkEvents.js";
+import { createApp } from "../src/web/app.js";
+import { signedIn } from "./helpers.js";
 import { type DB, getSupplyHouse, openDb } from "../src/db.js";
 import { checksForRequest, enqueueCheck, getCheck, startPriceCheckWorker, type PriceCheck } from "../src/priceChecks.js";
 import { saveLogin } from "../src/supplyLogins.js";
 import { recordingNotifier } from "./helpers.js";
+import { getSetting } from "../src/db.js";
 
 const USER = "office@coolco.test";
 const PASS = "Sup3r-Secret-pw!";
@@ -324,4 +327,38 @@ describe("check queue", () => {
     const message = db.prepare("SELECT text FROM chat_messages WHERE request_id = ? ORDER BY id DESC").get(req) as { text: string };
     expect(message.text).toContain("Johnstone Supply: $42.10, in stock (Dania Beach: 6 available) · GEN 3729");
   }, 60_000);
+});
+
+describe("daily check", () => {
+  it("runs once a day at 9 PM Eastern with the default motor", () => {
+    applyDailyCheckDefaults(db);
+    expect(getSetting(db, "daily_check_part")).toBe("Genteq 3729");
+    expect(runDailyCheckIfDue(db, new Date("2026-12-20T01:59:00Z"))).toBeUndefined(); // 8:59 PM
+    const batch = runDailyCheckIfDue(db, new Date("2026-12-20T02:01:00Z")); // 9:01 PM
+    expect(batch).toMatch(/^daily-/);
+    expect(runDailyCheckIfDue(db, new Date("2026-12-20T02:30:00Z"))).toBeUndefined(); // once a day
+    const rows = db.prepare("SELECT house_id, part_number FROM price_checks WHERE batch = ?").all(batch!) as Array<{ part_number: string }>;
+    expect(rows).toEqual([{ house_id: houseId, part_number: "Genteq 3729" }]);
+  });
+
+  it("keeps an admin's own time and part after the defaults are applied", () => {
+    applyDailyCheckDefaults(db);
+    db.prepare("UPDATE settings SET value = '6' WHERE key = 'daily_check_hour'").run();
+    applyDailyCheckDefaults(db);
+    expect(getSetting(db, "daily_check_hour")).toBe("6");
+  });
+
+  it("shows each supplier's last successful check", async () => {
+    db.prepare("INSERT INTO people (name, phone, is_admin) VALUES ('Rob', '+15550000009', 1)").run();
+    const app = createApp({ db, notifier: recordingNotifier().notifier });
+    const admin = await signedIn(app, db, 1);
+    expect(await (await admin(`/admin/supply-houses/${houseId}`)).text()).toContain("Last successful check: never");
+    const ok = enqueueCheck(db, { kind: "daily", house_id: houseId, part_number: "X", part_description: "", brand: "", created_by: "t" });
+    db.prepare("UPDATE price_checks SET status = 'done', finished_at = '2026-12-20 02:04:00' WHERE id = ?").run(ok);
+    const bad = enqueueCheck(db, { kind: "daily", house_id: houseId, part_number: "X", part_description: "", brand: "", created_by: "t" });
+    db.prepare("UPDATE price_checks SET status = 'failed', finished_at = '2026-12-21 02:04:00' WHERE id = ?").run(bad);
+    for (const page of [`/admin/supply-houses/${houseId}`, "/admin/settings"]) {
+      expect(await (await admin(page)).text()).toContain("Last successful check: Dec 19, 9:04 PM");
+    }
+  });
 });
