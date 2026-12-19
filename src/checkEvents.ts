@@ -37,6 +37,19 @@ export async function afterCheck(ctx: { db: DB; notifier: Notifier }, check: Pri
     const req = getRequest(db, check.request_id);
     if (!req || req.status === "cancelled") return;
     addStatusMessage(db, req, `Website prices for #${requestCode(req.id)}: ${priceSummary(db, all, requestDriveTimes(req)).join(" · ")}`);
+    // A supplier site that didn't work during a tech's request: tell the office right away, once per request.
+    const failed = all.filter((c) => c.status === "failed");
+    if (failed.length) {
+      const names = failed.map((c) => getSupplyHouse(db, c.house_id)?.name ?? "?").join(", ");
+      const reason = failed[0].error ? ` (${failed[0].error.slice(0, 120)})` : "";
+      for (const admin of admins(db)) {
+        await ctx.notifier.notify(admin, {
+          title: `Website check failed on request #${requestCode(req.id)}`,
+          body: `${names} didn't work${reason}. Prices from ${failed.length === 1 ? "that site" : "those sites"} are missing for this request.`,
+          url: failed.length === 1 ? `/admin/checks/${failed[0].id}` : `/admin/requests/${req.id}`,
+        });
+      }
+    }
     return;
   }
   if (check.kind === "daily" && check.batch) {

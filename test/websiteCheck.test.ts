@@ -327,6 +327,31 @@ describe("check queue", () => {
     const message = db.prepare("SELECT text FROM chat_messages WHERE request_id = ? ORDER BY id DESC").get(req) as { text: string };
     expect(message.text).toContain("Johnstone Supply: $42.10, in stock (Dania Beach: 6 available) · GEN 3729");
   }, 60_000);
+
+  it("tells the office when a supplier site doesn't work during a tech's request", async () => {
+    const notes = recordingNotifier();
+    db.prepare("INSERT INTO people (name, phone, is_tech) VALUES ('Mike', '+15550000001', 1)").run();
+    db.prepare("INSERT INTO people (name, phone, is_admin) VALUES ('Dan', '+15550000002', 1)").run();
+    const conv = db.prepare("INSERT INTO conversations (person_id, status) VALUES (1, 'submitted')").run().lastInsertRowid;
+    const req = db
+      .prepare("INSERT INTO requests (tech_id, conversation_id, status, part_description, part_number, warranty_json, options_json) VALUES (1, ?, 'pending', 'motor', 'GEN 3729', '{}', '[]')")
+      .run(conv).lastInsertRowid as number;
+    enqueueCheck(db, { kind: "request", request_id: req, house_id: houseId, part_number: "GEN 3729", part_description: "motor", brand: "", created_by: "Mike" });
+    const worker = startPriceCheckWorker({
+      db,
+      launch: async () => ({ isConnected: () => true, close: async () => {} }) as unknown as Browser,
+      run: async () => ({ ok: false, result: null, error: "Sign-in page didn't load", steps: [], costCents: 0 }),
+      onFinished: (c: PriceCheck) => afterCheck({ db, notifier: notes.notifier }, c),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    await worker.idle();
+    await worker.stop();
+    const sent = notes.to("Dan");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].title).toBe("Website check failed on request #00000");
+    expect(sent[0].body).toContain("Johnstone Supply didn't work (Sign-in page didn't load)");
+    expect(notes.to("Mike")).toHaveLength(0); // the tech isn't bothered with it
+  });
 });
 
 describe("daily check", () => {
