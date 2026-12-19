@@ -57,6 +57,18 @@ function fakeSupplier() {
         <button>Place Order</button>`),
     );
   });
+  // A page that asks the browser for its location, and a terms page with a country picker.
+  site.get("/where", (c) =>
+    c.html(frame(`<p id="out">Asking for location…</p><script>
+      navigator.geolocation.getCurrentPosition(
+        (p) => { document.getElementById("out").textContent = "Location " + p.coords.latitude.toFixed(2) + "," + p.coords.longitude.toFixed(2); },
+        () => { document.getElementById("out").textContent = "Location refused"; });
+    </script>`)),
+  );
+  site.get("/terms", (c) =>
+    c.html(frame(`<form action="/shop"><label for="country">Country</label><select id="country" name="country"><option>Canada</option><option>United States</option></select>
+      <label><input type="checkbox" name="agree"> I accept the terms and conditions</label><button>Continue</button></form>`)),
+  );
   // Same server, but reached by a different host name: a "different website".
   site.get("/other-login", (c) => c.redirect(`http://localhost:${port}/signin`));
   let port = 0;
@@ -200,7 +212,62 @@ describe("website check", () => {
     ]);
     const outcome = await check(model.createMessage);
     expect(outcome.error).toBe("test done");
-    expect(model.seen[0]).toContain("What worked last time: Sign In link at top");
+    expect(model.seen[0]).toContain("Sign In link at top");
+  });
+
+  it("answers a site's location request as South Florida, United States", async () => {
+    const model = scriptedBrowsing([
+      () => ({ name: "go_to", input: { url: "/where" } }),
+      () => ({ name: "wait", input: { seconds: 1 } }),
+      (p) => {
+        expect(p).toContain("Location 26.12,-80.14");
+        return { name: "give_up", input: { reason: "test done" } };
+      },
+    ]);
+    expect((await check(model.createMessage)).error).toBe("test done");
+  });
+
+  it("puts the office's sign-in steps first and lets the bot accept terms and pick a country", async () => {
+    db.prepare("UPDATE supply_houses SET login_steps = ?, browser_tips = 'old notes' WHERE id = ?").run(
+      "Click Sign In. Accept any terms and conditions. Select United States if asked for your location.",
+      houseId,
+    );
+    const model = scriptedBrowsing([
+      () => ({ name: "go_to", input: { url: "/terms" } }),
+      (p) => ({ name: "choose_option", input: { element: ref(p, /\[(\d+)\] dropdown[^\n]*Country/i), option: "United States" } }),
+      (p) => ({ name: "click", input: { element: ref(p, /\[(\d+)\] checkbox[^\n]*terms/i) } }),
+      (p) => ({ name: "click", input: { element: ref(p, /\[(\d+)\] button "Continue"/) } }),
+      (p) => {
+        expect(p).toContain("country=United+States");
+        expect(p).toContain("agree=on");
+        return { name: "give_up", input: { reason: "test done" } };
+      },
+    ]);
+    const outcome = await check(model.createMessage);
+    expect(outcome.error).toBe("test done");
+    const first = model.seen[0];
+    expect(first).toContain("The office's steps for Johnstone Supply (follow exactly, in order, whenever they apply):");
+    expect(first).toContain("Accept any terms and conditions");
+    expect(first).toContain("accept terms of use or conditions");
+    expect(first).toContain("the office's steps win if they differ");
+  });
+
+  it("forgets its own notes for a site when the office changes the sign-in steps", async () => {
+    db.prepare("INSERT INTO people (name, phone, is_admin) VALUES ('Dan', '+15550000002', 1)").run();
+    db.prepare("UPDATE supply_houses SET browser_tips = 'old notes', login_steps = 'Click Sign In' WHERE id = ?").run(houseId);
+    const app = createApp({ db, notifier: recordingNotifier().notifier });
+    const asDan = await signedIn(app, db, 1);
+    const save = (steps: string) =>
+      asDan(`/admin/supply-houses/${houseId}`, {
+        method: "POST",
+        body: new URLSearchParams({ name: "Johnstone Supply", website_url: supplier.url(), branch: "Dania Beach - #468", login_steps: steps }),
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      });
+    await save("Click Sign In");
+    expect(getSupplyHouse(db, houseId)!.browser_tips).toBe("old notes"); // unchanged steps: notes kept
+    const res = await save("Click Sign In, then accept any terms and conditions");
+    expect(decodeURIComponent(res.headers.get("location")!)).toContain("follow the new sign-in steps");
+    expect(getSupplyHouse(db, houseId)!.browser_tips).toBe("");
   });
 
   it("won't type the password on a different website", async () => {

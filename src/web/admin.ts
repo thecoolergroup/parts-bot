@@ -585,10 +585,13 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
          login_steps = @login_steps, confirm_by_call = @confirm_by_call WHERE id = @id`,
     ).run(values);
     audit(db, admin.name, "supply_house_updated", JSON.stringify(values));
+    // New sign-in steps from the office: the bot's own notes from earlier visits may contradict them, so drop those.
+    const stepsChanged = values.login_steps !== house.login_steps;
+    if (stepsChanged) db.prepare("UPDATE supply_houses SET browser_tips = '' WHERE id = ?").run(id);
 
     const username = String(form.login_username ?? "").trim();
     const password = String(form.login_password ?? "");
-    let msg = `Saved ${values.name}.`;
+    let msg = `Saved ${values.name}.${stepsChanged && values.website_url ? " The bot will follow the new sign-in steps on its next check." : ""}`;
     if ((values.branch || values.map_address) && config.driveTimes !== "off") {
       try {
         msg += (await locateHouse(db, id)) ? " Branch found on the map." : " The branch address wasn't found on the map; check it below.";
