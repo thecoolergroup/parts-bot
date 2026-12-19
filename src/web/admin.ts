@@ -22,7 +22,7 @@ import {
 } from "../db.js";
 import type { Notifier } from "../notify.js";
 import { subscriptionCount } from "../push.js";
-import { QboClient, authorizeUrl, exchangeCode, loadTokens, newOAuthState, qboConfigured } from "../quickbooks/client.js";
+import { QboClient, authorizeUrl, redirectUri, exchangeCode, loadTokens, newOAuthState, qboConfigured } from "../quickbooks/client.js";
 import { syncQuickBooks } from "../quickbooks/sync.js";
 import { decide, requestOptions } from "../requests.js";
 import { credentialsEnabled } from "../secrets.js";
@@ -296,6 +296,10 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
           <div class="card">
             <h2>QuickBooks</h2>
             <p class="muted">The bot reads install and repair-warranty invoices every night. It only reads; it never changes anything in QuickBooks.</p>
+            ${tokens
+              ? ""
+              : html`<p class="muted">Redirect URI to enter in your Intuit app's <strong>Production</strong> settings (copy it exactly):</p>
+                  <p><input type="text" readonly value="${redirectUri()}" onclick="this.select()" /></p>`}
             ${!qboConfigured()
               ? html`<p>Not set up yet. Add the QuickBooks keys in Render (QBO_CLIENT_ID and QBO_CLIENT_SECRET), then a "Connect QuickBooks" button appears here.</p>`
               : tokens
