@@ -57,6 +57,7 @@ button.light,.button.light{background:#e7edf3;color:#123b5c}
 .toggle{display:inline-flex;align-items:center;gap:6px;background:#f5f6f8;border-radius:999px;padding:6px 12px;font-size:15px;cursor:pointer}
 .toggle input{width:18px;height:18px;margin:0}
 .nowrap{white-space:nowrap}
+.pull{position:fixed;top:env(safe-area-inset-top);left:50%;transform:translateX(-50%);margin-top:56px;background:#123b5c;color:#fff;padding:6px 14px;border-radius:999px;font-size:14px;z-index:20;box-shadow:0 2px 6px rgba(0,0,0,.2)}
 .stack-title{display:none}
 .tablewrap{overflow-x:auto}
 @media (max-width:700px){
@@ -72,6 +73,34 @@ button.light,.button.light{background:#e7edf3;color:#123b5c}
   table.stack td[data-label]:before{content:attr(data-label) ": ";color:#5b6575;font-size:13px}
 }
 .reqcard .top{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+`;
+
+// Pull down at the top of the page to reload. Phones turn this off for Home Screen apps, so the app adds it back.
+const PULL_SCRIPT = `
+(function(){
+  var startY = null, pulled = 0, bar = null;
+  function busy(){
+    var t = document.getElementById('chat-text');
+    var a = document.activeElement;
+    return (t && t.value.trim()) || (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA'));
+  }
+  window.addEventListener('touchstart', function(e){
+    startY = (window.scrollY <= 0 && !busy()) ? e.touches[0].clientY : null; pulled = 0;
+  }, {passive:true});
+  window.addEventListener('touchmove', function(e){
+    if (startY === null) return;
+    pulled = e.touches[0].clientY - startY;
+    if (pulled <= 0) return;
+    if (!bar) { bar = document.createElement('div'); bar.className = 'pull'; document.body.appendChild(bar); }
+    bar.textContent = pulled > 80 ? 'Release to refresh' : 'Pull to refresh';
+    bar.style.opacity = Math.min(1, pulled / 80);
+  }, {passive:true});
+  window.addEventListener('touchend', function(){
+    if (startY !== null && pulled > 80) { if (bar) bar.textContent = 'Refreshing…'; location.reload(); return; }
+    if (bar) { bar.remove(); bar = null; }
+    startY = null;
+  });
+})();
 `;
 
 const NOTIFY_SCRIPT = `
@@ -150,6 +179,7 @@ export function page(title: string, content: Body, opts: PageOptions = {}): Body
         </header>
         <main class="${opts.narrow ? "narrow" : ""}">${content}</main>
         ${person ? html`<script>${raw(NOTIFY_SCRIPT)}</script>` : ""}
+        <script>${raw(PULL_SCRIPT)}</script>
       </body>
     </html>`;
 }
