@@ -599,11 +599,11 @@ export function registerAdmin(app: Hono<AppEnv>, deps: AdminDeps): void {
   });
 
   // ---------- QuickBooks connection ----------
-  app.get("/admin/quickbooks/connect", (c) => {
+  app.get("/admin/quickbooks/connect", async (c) => {
     if (!qboConfigured()) return c.redirect("/admin/settings");
     const state = newOAuthState();
     setSetting(db, "qbo_oauth_state", state);
-    return c.redirect(authorizeUrl(state));
+    return c.redirect(await authorizeUrl(state, deps.qboFetch));
   });
 
   app.get("/admin/quickbooks/callback", async (c) => {

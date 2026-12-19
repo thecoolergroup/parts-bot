@@ -5,8 +5,20 @@ import crypto from "node:crypto";
 import { config } from "../config.js";
 import { type DB, getSetting, setSetting } from "../db.js";
 
-const AUTHORIZE_URL = "https://appcenter.intuit.com/connect/oauth2";
-const TOKEN_URL = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer";
+// Intuit's discovery document lists the current OAuth addresses. The fixed ones are only a fallback
+// if it can't be read.
+const DISCOVERY_URL = {
+  production: "https://developer.api.intuit.com/.well-known/openid_configuration",
+  sandbox: "https://developer.api.intuit.com/.well-known/openid_sandbox_configuration",
+};
+const FALLBACK_ENDPOINTS = {
+  authorization_endpoint: "https://appcenter.intuit.com/connect/oauth2",
+  token_endpoint: "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer",
+};
+const DISCOVERY_TTL_MS = 24 * 60 * 60 * 1000;
+
+type Endpoints = typeof FALLBACK_ENDPOINTS;
+let discovered: { endpoints: Endpoints; at: number } | undefined;
 const SCOPE = "com.intuit.quickbooks.accounting";
 const MINOR_VERSION = "75";
 
@@ -28,7 +40,33 @@ export function redirectUri(): string {
   return `${config.publicBaseUrl}/admin/quickbooks/callback`;
 }
 
-export function authorizeUrl(state: string): string {
+/** The OAuth addresses from Intuit's discovery document, read at most once a day. */
+export async function oauthEndpoints(fetchFn: FetchFn = fetch): Promise<Endpoints> {
+  if (discovered && Date.now() - discovered.at < DISCOVERY_TTL_MS) return discovered.endpoints;
+  const url = config.quickbooks.environment === "sandbox" ? DISCOVERY_URL.sandbox : DISCOVERY_URL.production;
+  try {
+    const res = await fetchFn(url, { headers: { Accept: "application/json" } });
+    if (!res.ok) throw new Error(`status ${res.status}`);
+    const doc = (await res.json()) as Partial<Endpoints>;
+    const valid = (u: unknown) => typeof u === "string" && /^https:\/\/[a-z0-9.-]+\.intuit\.com\//i.test(u);
+    if (!valid(doc.authorization_endpoint) || !valid(doc.token_endpoint)) throw new Error("missing endpoints");
+    discovered = {
+      endpoints: { authorization_endpoint: doc.authorization_endpoint!, token_endpoint: doc.token_endpoint! },
+      at: Date.now(),
+    };
+    return discovered.endpoints;
+  } catch (err) {
+    console.warn(`Couldn't read Intuit's discovery document (${(err as Error).message}); using the standard addresses.`);
+    return FALLBACK_ENDPOINTS;
+  }
+}
+
+/** For tests. */
+export function resetOAuthEndpoints(): void {
+  discovered = undefined;
+}
+
+export async function authorizeUrl(state: string, fetchFn: FetchFn = fetch): Promise<string> {
   const params = new URLSearchParams({
     client_id: config.quickbooks.clientId,
     response_type: "code",
@@ -36,7 +74,7 @@ export function authorizeUrl(state: string): string {
     redirect_uri: redirectUri(),
     state,
   });
-  return `${AUTHORIZE_URL}?${params}`;
+  return `${(await oauthEndpoints(fetchFn)).authorization_endpoint}?${params}`;
 }
 
 export function loadTokens(db: DB): QboTokens | undefined {
@@ -50,7 +88,7 @@ function saveTokens(db: DB, tokens: QboTokens): void {
 
 async function tokenRequest(body: URLSearchParams, fetchFn: FetchFn) {
   const basic = Buffer.from(`${config.quickbooks.clientId}:${config.quickbooks.clientSecret}`).toString("base64");
-  const res = await fetchFn(TOKEN_URL, {
+  const res = await fetchFn((await oauthEndpoints(fetchFn)).token_endpoint, {
     method: "POST",
     headers: { Authorization: `Basic ${basic}`, "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body,
