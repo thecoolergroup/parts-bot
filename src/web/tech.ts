@@ -256,7 +256,7 @@ export function registerTech(app: Hono<AppEnv>, deps: ChatDeps): void {
               <form id="chat-form" class="row">
                 <label class="iconbtn" title="Add photo">📷<input id="chat-photo" type="file" accept="image/*" multiple hidden /></label>
                 ${transcriptionEnabled() || deps.transcribeFn ? html`<button type="button" id="mic" class="iconbtn light" title="Voice note">🎤</button>` : ""}
-                <textarea id="chat-text" placeholder="Job, unit and part…" rows="1"></textarea>
+                <textarea id="chat-text" placeholder="Part and specs…" rows="1"></textarea>
                 <button id="send" class="iconbtn">Send</button>
               </form>
             </div>
