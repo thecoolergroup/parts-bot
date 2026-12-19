@@ -10,6 +10,7 @@ import { requestCode,
   getCoverage,
   getPerson,
   getRequest,
+  getSetting,
   listSupplyHouses,
   type SupplyHouse,
 } from "./db.js";
@@ -22,6 +23,7 @@ import {
   type WarrantyResult,
   evaluateWarranty,
   formatDate,
+  detectBrand,
   houseLabel,
   normalizeBrand,
   suggestSupplyHouses,
@@ -130,11 +132,54 @@ export function buildOptions(db: DB, submission: PartsSubmission, warranty: Warr
   if (warranty.parts.status === "check" && claimHouse) {
     options.push(option(claimHouse, "if_covered", "If the office confirms warranty: claim it here"));
   }
-  for (const house of suggestSupplyHouses(brand, submission.part_category, houses)) {
-    if (options.some((o) => o.house_id === house.id && o.role === "buy")) continue;
-    options.push(option(house, "buy", buyReason(house, brand, submission.part_category)));
-  }
+  // Top 3 to buy from, checked first: the office's picks (Johnstone and Gemaire by default) and the supply house
+  // for the maker of the original part; any spot left goes to the best match for the brand and part type.
+  const maker = partMaker(submission);
+  const makerHouse = maker ? houses.find((h) => carriesBrand(h, maker)) : undefined;
+  const buy: Array<{ house: SupplyHouse; reason: string }> = [];
+  const add = (house: SupplyHouse | undefined, reason: string) => {
+    if (house && buy.length < 3 && !buy.some((b) => b.house.id === house.id)) buy.push({ house, reason });
+  };
+  const firsts = firstCheckHouses(db, houses);
+  const makerReason = `${maker} distributor: maker of the original part`;
+  for (const house of firsts.slice(0, makerHouse ? 2 : 3)) add(house, house === makerHouse ? `Always checked first · ${makerReason}` : firstReason(house, brand, submission.part_category));
+  add(makerHouse, makerReason);
+  for (const house of firsts) add(house, firstReason(house, brand, submission.part_category));
+  for (const house of suggestSupplyHouses(brand, submission.part_category, houses, 9)) add(house, buyReason(house, brand, submission.part_category));
+  for (const b of buy) options.push(option(b.house, "buy", b.reason));
   return options;
+}
+
+const carriesBrand = (h: SupplyHouse, brand: string) =>
+  h.carries_brands.toLowerCase().split(",").some((x) => x.trim() === brand.toLowerCase());
+
+/** Who made the original part: a brand named in the part itself, else the unit's brand (OEM parts match the unit). */
+export function partMaker(submission: Pick<PartsSubmission, "part_description" | "part_number" | "equipment_brand" | "alternatives">): string {
+  const oem = (submission.alternatives ?? []).filter((a) => a.kind === "oem").map((a) => `${a.description} ${a.part_number}`);
+  for (const text of [`${submission.part_description} ${submission.part_number}`, ...oem]) {
+    const found = detectBrand(text);
+    if (found) return found;
+  }
+  return normalizeBrand(submission.equipment_brand);
+}
+
+export const DEFAULT_FIRST_CHECK = ["Johnstone Supply", "Gemaire Distributors"];
+
+/** Supply houses the office wants checked on every request (Settings → Website price checks). */
+export function firstCheckHouses(db: DB, houses = listSupplyHouses(db)): SupplyHouse[] {
+  const saved = getSetting(db, "first_check_house_ids");
+  if (saved !== undefined) {
+    const ids = saved.split(",").map(Number).filter(Boolean);
+    return ids.map((id) => houses.find((h) => h.id === id)).filter((h): h is SupplyHouse => !!h);
+  }
+  return DEFAULT_FIRST_CHECK.map((name) => houses.find((h) => h.name.toLowerCase().startsWith(name.toLowerCase().split(" ")[0]))).filter(
+    (h): h is SupplyHouse => !!h,
+  );
+}
+
+function firstReason(house: SupplyHouse, brand: string, category: string): string {
+  const why = buyReason(house, brand, category);
+  return why === "Universal parts" ? "Always checked first" : `Always checked first · ${why}`;
 }
 
 export function buildRecommendation(db: DB, submission: PartsSubmission, warranty: WarrantyResult): string {
@@ -296,8 +341,11 @@ export async function createRequest(
   // Drive times from there to each suggested branch (in the background; the page updates when ready).
   if (req.tech_lat != null) void computeRequestDriveTimes(db, req.id).catch((err) => console.error("Drive times failed:", (err as Error).message));
   // Check each suggested supplier's website for price and stock (runs in the background).
-  for (const o of options) {
-    if (!getSupplyHouse(db, o.house_id)?.website_url) continue;
+  // The top 3 to buy from go first in line; each supply house is checked once.
+  const checked = new Set<number>();
+  for (const o of [...options.filter((x) => x.role === "buy"), ...options.filter((x) => x.role !== "buy")]) {
+    if (checked.has(o.house_id) || !getSupplyHouse(db, o.house_id)?.website_url) continue;
+    checked.add(o.house_id);
     enqueueCheck(db, {
       kind: "request",
       request_id: req.id,

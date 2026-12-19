@@ -1,3 +1,4 @@
+import { firstCheckHouses } from "../requests.js";
 // Admin pages for supply house website checks: test one site or all of them, see each step
 // with screenshots, and set up the daily check that catches a site that stopped working.
 
@@ -65,6 +66,7 @@ export function websiteChecksCard(db: DB): Body {
   const part = getSetting(db, "daily_check_part") ?? "";
   const description = getSetting(db, "daily_check_description") ?? "";
   const hour = Number(getSetting(db, "daily_check_hour") ?? DEFAULT_DAILY_HOUR);
+  const firstIds = new Set(firstCheckHouses(db).map((h) => h.id));
   return html`<div class="card" id="website-checks">
     <h2>Website price checks</h2>
     <p class="muted">When a technician submits a request, the bot signs in to each suggested supplier's website and reads your price and stock. Up to 3 sites are checked at once; more wait in line.</p>
@@ -86,8 +88,18 @@ export function websiteChecksCard(db: DB): Body {
         </a>`;
       })}
     </div>
+    <h3 style="margin-top:16px">Always check first</h3>
+    <p class="muted">On every request, the top 3 supply houses are checked first: the ones ticked here, plus the supply house for the maker of the original part (for example Trane Supply for a Trane part). If a spot is left, the best match for the brand and part type fills it.</p>
+    <form method="post" action="/admin/checks/first">
+      <div class="list">
+        ${listSupplyHouses(db).map(
+          (h) => html`<label class="row" style="gap:8px"><input type="checkbox" name="house" value="${h.id}" ${firstIds.has(h.id) ? "checked" : ""} style="width:auto" />${h.name}${h.website_url ? "" : html` <span class="muted">(no website saved)</span>`}</label>`,
+        )}
+      </div>
+      <p><button>Save</button></p>
+    </form>
     <h3 style="margin-top:16px">Daily check</h3>
-    <p class="muted">Every morning the bot checks every website with this part and notifies admins if a site stopped working, so it's fixed before a tech needs it. Leave the part empty to turn it off.</p>
+    <p class="muted">Every day at this time the bot checks every website with this part and notifies admins if a site stopped working, so it's fixed before a tech needs it. Leave the part empty to turn it off.</p>
     <form method="post" action="/admin/checks/daily">
       <p><label>Test part #<br /><input type="text" name="part_number" value="${part}" placeholder="e.g. Genteq 3729" /></label></p>
       <p><label>Description (optional)<br /><input type="text" name="part_description" value="${description}" placeholder="e.g. 1/4 HP condenser fan motor" /></label></p>
@@ -151,6 +163,15 @@ export function registerChecks(app: Hono<AppEnv>, db: DB): void {
     const batch = enqueueAll(db, "test", { part_number: part, part_description: String(form.part_description ?? ""), brand: "" }, c.get("person").name);
     audit(db, c.get("person").name, "website_test_all", part);
     return c.redirect(`/admin/checks?batch=${encodeURIComponent(batch)}`);
+  });
+
+  app.post("/admin/checks/first", async (c) => {
+    const form = await c.req.parseBody({ all: true });
+    const ids = ([] as unknown[]).concat(form.house ?? []).map(Number).filter((n) => listSupplyHouses(db).some((h) => h.id === n));
+    setSetting(db, "first_check_house_ids", ids.join(","));
+    const names = firstCheckHouses(db).map((h) => h.name);
+    audit(db, c.get("person").name, "first_check_saved", names.join(", ") || "none");
+    return c.redirect(`/admin/settings?msg=${encodeURIComponent(names.length ? `Always checked first: ${names.join(", ")}.` : "No supply house is always checked first now.")}#website-checks`);
   });
 
   app.post("/admin/checks/daily", async (c) => {
